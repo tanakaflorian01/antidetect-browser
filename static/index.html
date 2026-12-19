@@ -1,0 +1,1117 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AntiProfile Manager — Quản lý trình duyệt Chrome &amp; Firefox (Miễn phí)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">AP</div>
+        <div>
+          <h1>AntiProfile Manager</h1>
+          <p class="subtitle">Quản lý tài khoản đa trình duyệt — Chrome 148 &amp; Firefox 158 (Miễn phí · Không cần Key)</p>
+        </div>
+      </div>
+
+      <div class="engine-bar">
+        <div class="status-pill ok" id="pillKeyless">
+          <span class="dot"></span>
+          <span>Miễn phí · Không cần Key</span>
+        </div>
+        <div class="status-pill" id="pillChrome">
+          <span class="dot"></span>
+          <span id="pillChromeText">Chrome: Đang kiểm tra...</span>
+        </div>
+        <div class="status-pill" id="pillFirefox">
+          <span class="dot"></span>
+          <span id="pillFirefoxText">Firefox: Đang kiểm tra...</span>
+        </div>
+        <button class="btn btn-outline" id="btnOpenResourcesModal" type="button">
+          Tài nguyên (Group/Proxy/Ext)
+        </button>
+        <button class="btn btn-outline" id="btnOpenGatewayModal" type="button">
+          API Gateway &amp; MCP
+        </button>
+        <button class="btn btn-outline" id="btnOpenEngineModal" type="button">
+          Quản lý Engine
+        </button>
+      </div>
+    </header>
+
+    <!-- Setup Banner -->
+    <section class="setup-banner hidden" id="setupBanner">
+      <div>
+        <strong>Chưa tải đầy đủ trình duyệt:</strong>
+        <span id="setupBannerText">Bạn có thể tải Chrome (Fingerprint-Chromium) hoặc Firefox (Camoufox) miễn phí tại Quản lý Engine.</span>
+      </div>
+      <button class="btn btn-primary btn-sm" id="btnBannerSetup" type="button">Mở Quản lý Engine</button>
+    </section>
+
+    <!-- Workspace / Project Folder Bar (per-project isolated storage) -->
+    <section class="workspace-bar card">
+      <div class="workspace-info">
+        <span class="ws-label">📁 Thư mục dự án:</span>
+        <code class="ws-path" id="workspacePathLabel">Đang tải...</code>
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-soft btn-sm" id="btnOpenProjectFolder" type="button">📁 Mở thư mục dự án</button>
+        <button class="btn btn-outline btn-sm" id="btnOpenWorkspaceModal" type="button">📂 Chọn / Tạo thư mục riêng</button>
+      </div>
+    </section>
+
+    <!-- Main Toolbar -->
+    <section class="toolbar card">
+      <div class="toolbar-left">
+        <div class="search-box">
+          <input id="searchInput" type="search" placeholder="Tìm tên profile, email, ghi chú, proxy..." />
+        </div>
+        <select id="filterGroup" class="select-compact" aria-label="Lọc theo nhóm">
+          <option value="">Tất cả nhóm</option>
+        </select>
+        <select id="filterStatus" class="select-compact" aria-label="Lọc theo trạng thái">
+          <option value="">Tất cả trạng thái</option>
+          <option value="running">Đang chạy</option>
+          <option value="stopped">Đã dừng</option>
+        </select>
+      </div>
+
+      <div class="toolbar-right">
+        <label class="switch-inline" title="Tùy chọn: tự đóng profile cũ khi mở profile mới để tiết kiệm RAM">
+          <input type="checkbox" id="toggleAutoSwitch" />
+          <span class="switch-ui"></span>
+          <span class="switch-label">Chỉ chạy 1 trình duyệt (tiết kiệm RAM)</span>
+        </label>
+        <button class="btn btn-soft" id="btnQuickCreate" type="button">+ Tạo nhanh</button>
+        <button class="btn btn-primary" id="btnNewProfile" type="button">+ Tạo Profile mới</button>
+      </div>
+    </section>
+
+    <!-- Stats Row -->
+    <section class="stats-row">
+      <div class="stat-chip">Tổng tài khoản: <strong id="statTotal">0</strong></div>
+      <div class="stat-chip stat-green">Đang chạy: <strong id="statRunning">0</strong></div>
+      <div class="stat-chip">Engine kép: <strong>Chrome 148 + Firefox 158 (Không Key)</strong></div>
+    </section>
+
+    <!-- Profiles Table -->
+    <main class="card table-card">
+      <div class="table-wrap">
+        <table class="profile-table">
+          <thead>
+            <tr>
+              <th>Tài khoản / Profile</th>
+              <th>Cấu hình &amp; Fingerprint</th>
+              <th>Proxy / Kết nối</th>
+              <th>Trạng thái</th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="profilesBody">
+            <tr>
+              <td colspan="5" class="empty-state">Đang tải danh sách profile...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+
+  <!-- Profile Editor Modal (matching uploaded screenshots + live summary sidebar) -->
+  <div class="modal-backdrop hidden" id="profileModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-xl">
+      <!-- Top Row matching screenshot: Profile Name | Group | Randomize | Close -->
+      <div class="modal-header modal-header-top">
+        <div class="header-inputs">
+          <input id="fName" class="header-name-input" type="text" placeholder="Profile 6802" />
+          <input id="fGroup" class="header-group-input" type="text" placeholder="Default group" />
+          <button class="btn btn-soft" id="btnRandomizeAll" type="button">🎲 Tạo mới ngẫu nhiên</button>
+        </div>
+        <button class="icon-btn" id="btnCloseModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="modal-split">
+        <!-- LEFT COLUMN: 5 TABS -->
+        <div class="modal-left">
+          <nav class="tab-bar" role="tablist">
+            <button class="tab-btn active" data-tab="quick" type="button">Thao tác nhanh</button>
+            <button class="tab-btn" data-tab="connection" type="button">Kết nối</button>
+            <button class="tab-btn" data-tab="hardware" type="button">Hardware</button>
+            <button class="tab-btn" data-tab="software" type="button">Software</button>
+            <button class="tab-btn" data-tab="cookies" type="button">Cookies</button>
+          </nav>
+
+          <div class="modal-body">
+            <!-- TAB 1: THAO TAC NHANH -->
+            <div class="tab-pane active" data-pane="quick">
+              <div class="grid-3">
+                <div class="field">
+                  <label for="fAccountLabel">Email / Username tài khoản (để dễ nhớ)</label>
+                  <input id="fAccountLabel" type="text" placeholder="example@gmail.com" />
+                </div>
+                <div class="field">
+                  <label for="fStartUrl">URL mở sẵn khi khởi chạy</label>
+                  <input id="fStartUrl" type="text" placeholder="chrome://newtab" />
+                </div>
+                <div class="field">
+                  <label for="fNewTabUrl">URL khi bấm + Tab mới (Chrome)</label>
+                  <input id="fNewTabUrl" type="text" placeholder="chrome://newtab" />
+                </div>
+              </div>
+              <p class="hint" style="margin: -6px 0 8px;">Mặc định <code>chrome://newtab</code> dùng Tab mới mặc định của Chrome; hoặc chọn/nhập URL bất kỳ bạn muốn mở khi tạo tab.</p>
+
+              <div class="quick-links" style="margin-bottom: 8px;">
+                <span>Mở sẵn:</span>
+                <button type="button" class="chip-btn" data-url="chrome://newtab">Mặc định Chrome</button>
+                <button type="button" class="chip-btn" data-url="https://www.google.com">Google</button>
+                <button type="button" class="chip-btn" data-url="https://outlook.live.com">Outlook</button>
+                <button type="button" class="chip-btn" data-url="https://www.facebook.com">Facebook</button>
+                <button type="button" class="chip-btn" data-url="https://www.browserscan.net/">BrowserScan</button>
+                <button type="button" class="chip-btn" data-url="https://bot.sannysoft.com/">Sannysoft</button>
+              </div>
+              <div class="quick-links" style="margin-bottom: 14px;">
+                <span>Tab mới (+):</span>
+                <button type="button" class="chip-btn" data-newtab="chrome://newtab">Mặc định Chrome</button>
+                <button type="button" class="chip-btn" data-newtab="about:blank">Trang trắng (about:blank)</button>
+                <button type="button" class="chip-btn" data-newtab="https://www.google.com">Google</button>
+                <button type="button" class="chip-btn" data-newtab="https://outlook.live.com">Outlook</button>
+              </div>
+
+              <div class="field">
+                <label>Chế độ Tab trình duyệt</label>
+                <div class="segmented" data-radio="tabMode">
+                  <button type="button" class="seg-btn active" data-value="single_initial">1 Tab khởi đầu (Khuyên dùng)</button>
+                  <button type="button" class="seg-btn" data-value="single_locked">Khóa cứng chỉ 1 Tab</button>
+                  <button type="button" class="seg-btn" data-value="normal">Bình thường</button>
+                </div>
+                <p class="hint">"1 Tab khởi đầu" mở đúng 1 tab sạch khi chạy và cho phép popup đăng nhập OAuth; "Khóa cứng chỉ 1 Tab" tự động đóng mọi tab mới phát sinh.</p>
+              </div>
+
+              <div class="toggle-grid">
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Bật Cache trình duyệt</div>
+                    <div class="toggle-desc">Lưu cache trang/tài nguyên giống người dùng thật.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="fEnableCache" checked />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Chặn tải ảnh (Block Images)</div>
+                    <div class="toggle-desc">Tiết kiệm băng thông proxy khi chỉ thao tác text.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="fBlockImages" />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Disable COOP (Hỗ trợ Turnstile - Firefox)</div>
+                    <div class="toggle-desc">Cho phép tương tác mượt với iframe cross-origin khi dùng Firefox (Camoufox).</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="fDisableCoop" checked />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Humanize thao tác tự động (Firefox)</div>
+                    <div class="toggle-desc">Làm mượt quỹ đạo chuột tự nhiên cho lệnh tự động Playwright trên Camoufox.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="fHumanize" />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="fNotes">Ghi chú tài khoản</label>
+                <textarea id="fNotes" rows="3" placeholder="Lưu ghi chú, trạng thái tài khoản, 2FA note..."></textarea>
+              </div>
+            </div>
+
+            <!-- TAB 2: KET NOI (matching images 6, 7, 8) -->
+            <div class="tab-pane" data-pane="connection">
+              <div class="toggle-row box-highlight">
+                <div>
+                  <div class="toggle-title">Sử dụng Proxy riêng cho Profile này</div>
+                  <div class="toggle-desc">Hỗ trợ HTTP, HTTPS và SOCKS5 có username/password trên cả Chrome và Firefox.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="fProxyEnabled" />
+                  <span class="switch-ui"></span>
+                </label>
+              </div>
+
+              <div id="proxyFieldsWrap">
+                <div class="field">
+                  <label for="fProxyQuick">Dán nhanh chuỗi Proxy</label>
+                  <div class="input-with-btn">
+                    <input id="fProxyQuick" type="text" placeholder="ip:port:user:pass hoặc socks5://user:pass@ip:port" />
+                    <button class="btn btn-soft" id="btnParseProxy" type="button">Điền nhanh</button>
+                  </div>
+                </div>
+
+                <div class="grid-3">
+                  <div class="field">
+                    <label for="fProxyType">Giao thức</label>
+                    <select id="fProxyType">
+                      <option value="http">HTTP</option>
+                      <option value="https">HTTPS</option>
+                      <option value="socks5">SOCKS5</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="fProxyHost">Host / IP</label>
+                    <input id="fProxyHost" type="text" placeholder="123.45.67.89" />
+                  </div>
+                  <div class="field">
+                    <label for="fProxyPort">Port</label>
+                    <input id="fProxyPort" type="text" placeholder="8080" />
+                  </div>
+                </div>
+
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="fProxyUser">Username</label>
+                    <input id="fProxyUser" type="text" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="fProxyPass">Password</label>
+                    <input id="fProxyPass" type="text" autocomplete="off" />
+                  </div>
+                </div>
+
+                <div class="proxy-test-bar">
+                  <button class="btn btn-outline" id="btnCheckProxy" type="button">Kiểm tra Proxy</button>
+                  <span id="proxyTestResult" class="proxy-result">Chưa kiểm tra</span>
+                </div>
+              </div>
+
+              <hr class="sep" />
+
+              <div class="field">
+                <label>WebRTC</label>
+                <div class="segmented" data-radio="webrtcMode">
+                  <button type="button" class="seg-btn active" data-value="base_on_ip">Base on IP</button>
+                  <button type="button" class="seg-btn" data-value="fixed">Fixed</button>
+                  <button type="button" class="seg-btn" data-value="real">Real</button>
+                  <button type="button" class="seg-btn" data-value="disabled">Disabled</button>
+                </div>
+              </div>
+
+              <div class="field" id="webrtcIpWrap">
+                <label for="fWebrtcIp">WebRTC IP cố định (khi chọn Fixed)</label>
+                <input id="fWebrtcIp" type="text" placeholder="Ví dụ: 1.2.3.4" />
+              </div>
+
+              <div class="field">
+                <label>Timezone</label>
+                <label class="check-row">
+                  <input type="checkbox" id="fTimezoneFromIp" checked />
+                  <span>Timezone được thiết lập theo vị trí địa lý tương ứng với IP Proxy</span>
+                </label>
+                <div id="manualTimezoneWrap" style="margin-top: 8px;">
+                  <input id="fTimezone" list="timezoneList" placeholder="Chọn hoặc nhập Timezone (vd: Asia/Ho_Chi_Minh)" />
+                  <datalist id="timezoneList">
+                    <option value="Asia/Ho_Chi_Minh"></option>
+                    <option value="Asia/Bangkok"></option>
+                    <option value="Asia/Singapore"></option>
+                    <option value="Asia/Tokyo"></option>
+                    <option value="America/New_York"></option>
+                    <option value="America/Los_Angeles"></option>
+                    <option value="America/Chicago"></option>
+                    <option value="Europe/London"></option>
+                    <option value="Europe/Berlin"></option>
+                    <option value="UTC"></option>
+                  </datalist>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Geo location</label>
+                <div class="segmented" data-radio="geoMode">
+                  <button type="button" class="seg-btn active" data-value="prompt">Prompt</button>
+                  <button type="button" class="seg-btn" data-value="allow">Allow</button>
+                  <button type="button" class="seg-btn" data-value="disabled">Disabled</button>
+                </div>
+                <p class="hint">Khi sử dụng chế độ 'Prompt' hoặc 'Allow', vị trí địa lý sẽ được thiết lập theo IP proxy</p>
+                <label class="check-row" style="margin-top: 8px;">
+                  <input type="checkbox" id="fGeoFromIp" checked />
+                  <span>Vị trí địa lý được thiết lập theo IP Proxy (bỏ chọn để tự nhập Latitude, Longitude)</span>
+                </label>
+                <div class="grid-2" id="manualGeoWrap" style="margin-top: 8px;">
+                  <input id="fGeoLat" type="number" step="any" placeholder="Latitude (vd: 10.7626)" />
+                  <input id="fGeoLon" type="number" step="any" placeholder="Longitude (vd: 106.6602)" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="fBlockPortScan">Chặn port scan</label>
+                <p class="hint" style="margin: 0 0 6px;">* Sử dụng 127.0.0.1 để chặn scan toàn bộ port &nbsp;·&nbsp; * Sử dụng Port 1;Port 2... để chặn port chỉ định</p>
+                <input id="fBlockPortScan" type="text" placeholder="3389;5900;19995;9495;9496" />
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="fCustomDns">Custom DNS server</label>
+                  <input id="fCustomDns" type="text" placeholder="Eg: 8.8.8.8 hoặc https://dns.google/dns-query" />
+                  <p class="hint">Hỗ trợ IP DNS phổ biến (8.8.8.8, 1.1.1.1, 9.9.9.9) hoặc DoH URL.</p>
+                </div>
+                <div class="field">
+                  <label for="fStaticBypass">Cho phép request file tĩnh không qua proxy</label>
+                  <input id="fStaticBypass" type="text" placeholder="Eg: .css;.png;.jpg" />
+                  <p class="hint">Tiết kiệm băng thông proxy cho file tĩnh (ví dụ: .css;.png;.jpg).</p>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="fProxyBypass">Bypass Proxy (host cách nhau dấu phẩy)</label>
+                <input id="fProxyBypass" type="text" placeholder="localhost,127.0.0.1" />
+              </div>
+            </div>
+
+            <!-- TAB 3: HARDWARE (matching screenshots 1, 2, 4) -->
+            <div class="tab-pane" data-pane="hardware">
+              <div class="grid-2">
+                <div class="field">
+                  <label for="fScreenPreset">Độ phân giải màn hình</label>
+                  <select id="fScreenPreset">
+                    <option value="auto">Tự động theo máy</option>
+                    <option value="1366x768">HD (1366×768)</option>
+                    <option value="1536x864">FHD 125% (1536×864)</option>
+                    <option value="1600x900">HD+ (1600×900)</option>
+                    <option value="1920x1080">Full HD (1920×1080)</option>
+                    <option value="2560x1440">iMac 27 / QHD (2560×1440)</option>
+                    <option value="4096x2160">DCI 4K (4096×2160)</option>
+                    <option value="5120x2160">UW5K (5120×2160)</option>
+                    <option value="5120x2880">5K (5120×2880)</option>
+                    <option value="6016x3384">6K (6016×3384)</option>
+                    <option value="7680x4320">8K UHD (7680×4320)</option>
+                    <option value="1440x900">MacBook Air 13 (1440×900)</option>
+                    <option value="1470x956">MacBook Air 13 M2 (1470×956)</option>
+                    <option value="1512x982">MacBook Pro 14 (1512×982)</option>
+                    <option value="1536x960">MacBook Pro 16 Intel (1536×960)</option>
+                    <option value="1710x1107">MacBook Air 15 (1710×1107)</option>
+                    <option value="1728x1117">MacBook Pro 16 (1728×1117)</option>
+                    <option value="2240x1260">iMac 24 (2240×1260)</option>
+                    <option value="custom">Tùy chỉnh (Custom)...</option>
+                  </select>
+                </div>
+                <div class="field" id="customScreenWrap">
+                  <label>Kích thước tùy chỉnh (W × H)</label>
+                  <div class="grid-2-tight">
+                    <input id="fScreenWidth" type="number" placeholder="1600" min="320" max="7680" />
+                    <input id="fScreenHeight" type="number" placeholder="900" min="240" max="4320" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="toggle-row" style="margin-bottom: 14px;">
+                <div>
+                  <div class="toggle-title">Đặt kích thước cửa sổ khớp độ phân giải</div>
+                  <div class="toggle-desc">Áp dụng kích thước cửa sổ trình duyệt theo thông số đã chọn (tự kẹp theo màn hình thực).</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="fMatchWindowSize" checked />
+                  <span class="switch-ui"></span>
+                </label>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label>Canvas</label>
+                  <div class="segmented" data-radio="canvasMode">
+                    <button type="button" class="seg-btn active" data-value="noise">Noise</button>
+                    <button type="button" class="seg-btn" data-value="real">Real</button>
+                    <button type="button" class="seg-btn" data-value="block">Block</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Client rect</label>
+                  <div class="segmented" data-radio="clientRectMode">
+                    <button type="button" class="seg-btn active" data-value="noise">Noise</button>
+                    <button type="button" class="seg-btn" data-value="real">Real</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label>WebGL image</label>
+                  <div class="segmented" data-radio="webglImageMode">
+                    <button type="button" class="seg-btn active" data-value="noise">Noise</button>
+                    <button type="button" class="seg-btn" data-value="real">Real</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Audio context</label>
+                  <div class="segmented" data-radio="audioMode">
+                    <button type="button" class="seg-btn active" data-value="noise">Noise</button>
+                    <button type="button" class="seg-btn" data-value="real">Real</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>WebGL metadata</label>
+                <div class="segmented" data-radio="webglMetaMode">
+                  <button type="button" class="seg-btn active" data-value="masked">Masked</button>
+                  <button type="button" class="seg-btn" data-value="real">Real</button>
+                  <button type="button" class="seg-btn" data-value="block">Block</button>
+                </div>
+              </div>
+
+              <div id="webglSelectBox" class="hw-card">
+                <div class="hw-card-head">
+                  <strong>WebGL GPU Vendor / Chip Renderer</strong>
+                  <span class="badge-note" id="gpuEngineNote">Chrome 150 &amp; Firefox 158: Chọn GPU Chip giả lập</span>
+                </div>
+                <label class="check-row" style="margin-bottom: 10px;">
+                  <input type="checkbox" id="fCustomGpuEnabled" />
+                  <span>Nhập tên GPU Chip tùy chỉnh (nếu không chọn sẵn)</span>
+                </label>
+                <div id="presetGpuWrap" class="grid-2">
+                  <div class="field">
+                    <label for="fWebglVendor">Vendor</label>
+                    <select id="fWebglVendor">
+                      <option value="">Tự động theo Fingerprint</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="fWebglRenderer">GPU Chip / Renderer</label>
+                    <select id="fWebglRenderer">
+                      <option value="">Tự động theo Vendor / Fingerprint</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="customGpuWrap" class="grid-2 hidden">
+                  <div class="field">
+                    <label for="fCustomGpuVendor">Vendor tùy chỉnh</label>
+                    <input id="fCustomGpuVendor" type="text" placeholder="Google Inc. (NVIDIA)" />
+                  </div>
+                  <div class="field">
+                    <label for="fCustomGpuRenderer">GPU Chip / Renderer tùy chỉnh</label>
+                    <input id="fCustomGpuRenderer" type="text" placeholder="ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 Direct3D11 vs_5_0 ps_5_0)" />
+                  </div>
+                </div>
+                <label class="check-row" style="margin-top: 6px;">
+                  <input type="checkbox" id="fAllowJsGpuFallback" />
+                  <span>Cho phép JS Override nếu GPU chọn ngoài danh sách C++ (khuyên tắt để giữ 100% Pure C++)</span>
+                </label>
+              </div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label for="fCpuCores">Hardware concurrency (CPU)</label>
+                  <select id="fCpuCores">
+                    <option value="">Tự động</option>
+                    <option value="2">2</option>
+                    <option value="4">4</option>
+                    <option value="6">6</option>
+                    <option value="8">8</option>
+                    <option value="12">12</option>
+                    <option value="16">16</option>
+                    <option value="24">24</option>
+                    <option value="32">32</option>
+                    <option value="48">48</option>
+                    <option value="64">64</option>
+                    <option value="96">96</option>
+                    <option value="128">128</option>
+                    <option value="156">156</option>
+                    <option value="256">256</option>
+                    <option value="custom">Tùy chỉnh số core...</option>
+                  </select>
+                  <input id="fCpuCustom" class="hidden" type="number" min="1" max="256" style="margin-top: 6px;" placeholder="Nhập số CPU (1 - 256)" />
+                </div>
+                <div class="field">
+                  <label for="fDeviceMemory">Memory devices (GB)</label>
+                  <select id="fDeviceMemory">
+                    <option value="">Tự động</option>
+                    <option value="2">2 GB</option>
+                    <option value="4">4 GB</option>
+                    <option value="8">8 GB</option>
+                    <option value="16">16 GB</option>
+                    <option value="32">32 GB</option>
+                    <option value="64">64 GB</option>
+                    <option value="128">128 GB</option>
+                    <option value="156">156 GB</option>
+                    <option value="256">256 GB</option>
+                    <option value="512">512 GB</option>
+                    <option value="custom">Tùy chỉnh (GB)...</option>
+                  </select>
+                  <input id="fMemoryCustom" class="hidden" type="number" min="1" max="512" style="margin-top: 6px;" placeholder="Nhập số GB RAM (1 - 512)" />
+                </div>
+                <div class="field">
+                  <label for="fAudioRate">Audio Sample Rate (Firefox)</label>
+                  <select id="fAudioRate">
+                    <option value="">Tự động</option>
+                    <option value="44100">44100 Hz</option>
+                    <option value="48000">48000 Hz</option>
+                    <option value="96000">96000 Hz</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="toggle-grid">
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Bluetooth</div>
+                    <div class="toggle-desc">Cho phép hoặc ẩn API Web Bluetooth (navigator.bluetooth).</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="fBluetooth" />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+
+                <div class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Ẩn thiết bị Media</div>
+                    <div class="toggle-desc">Nếu cần video / voice call hãy tắt tính năng này</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="fHideMedia" checked />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="fMacAddress">Mac address (định danh profile)</label>
+                  <div class="input-with-btn">
+                    <input id="fMacAddress" type="text" placeholder="86:15:68:2F:EE:26" />
+                    <button class="btn btn-soft" id="btnRandomMac" type="button">Random</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="fSeed">Fingerprint Seed</label>
+                  <div class="input-with-btn">
+                    <input id="fSeed" type="number" min="1" max="2147483647" />
+                    <button class="btn btn-soft" id="btnRandomSeed" type="button">Random</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 4: SOFTWARE (matching images 2 & 3) -->
+            <div class="tab-pane" data-pane="software">
+              <div class="grid-3">
+                <div class="field">
+                  <label for="fBrowser">Trình duyệt</label>
+                  <select id="fBrowser">
+                    <option value="chrome">Chrome (Chromium 148)</option>
+                    <option value="firefox">Firefox (Camoufox 158)</option>
+                  </select>
+                </div>
+                <div class="field" id="brandWrap">
+                  <label for="fBrowserBrand">Brand (Chromium)</label>
+                  <select id="fBrowserBrand">
+                    <option value="Chrome">Chrome</option>
+                    <option value="Edge">Edge</option>
+                    <option value="Opera">Opera</option>
+                    <option value="Brave">Brave</option>
+                    <option value="Vivaldi">Vivaldi</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="fOsChoice">OS</label>
+                  <select id="fOsChoice">
+                    <option value="windows">Windows</option>
+                    <option value="macos_intel">Mac (Intel)</option>
+                    <option value="macos_arm">Mac (Apple Chip)</option>
+                    <option value="linux">Linux</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label class="check-row">
+                  <input type="checkbox" id="fCustomUaEnabled" />
+                  <span>Thay đổi User-Agent</span>
+                </label>
+                <input id="fUserAgent" type="text" style="margin-top: 8px;" placeholder="Nhập User-Agent tùy chỉnh (nếu muốn)" />
+              </div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label>Font</label>
+                  <div class="segmented" data-radio="fontMode">
+                    <button type="button" class="seg-btn active" data-value="masked">Masked</button>
+                    <button type="button" class="seg-btn" data-value="real">Real</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="fColorScheme">Giao diện (Color Scheme)</label>
+                  <select id="fColorScheme">
+                    <option value="">Mặc định</option>
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                  </select>
+                </div>
+                <div class="field" id="searchEngineWrap">
+                  <label for="fSearchEngine">Công cụ tìm kiếm (Chrome)</label>
+                  <select id="fSearchEngine">
+                    <option value="google">Google (Khuyên dùng)</option>
+                    <option value="bing">Microsoft Bing</option>
+                    <option value="duckduckgo">DuckDuckGo</option>
+                    <option value="coccoc">Cốc Cốc</option>
+                    <option value="yahoo">Yahoo!</option>
+                    <option value="default">Mặc định (No Search)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label class="check-row">
+                  <input type="checkbox" id="fAutoLocaleFromIp" checked />
+                  <span>Thiết lập ngôn ngữ dựa trên IP proxy</span>
+                </label>
+                <div id="manualLocaleWrap" style="margin-top: 8px;">
+                  <input id="fLocale" list="localeList" placeholder="Nhập ngôn ngữ (vd: vi-VN, en-US)" />
+                  <datalist id="localeList">
+                    <option value="vi-VN"></option>
+                    <option value="en-US"></option>
+                    <option value="en-GB"></option>
+                    <option value="ja-JP"></option>
+                    <option value="ko-KR"></option>
+                  </datalist>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="fDeviceName">Device name</label>
+                <div class="input-with-btn">
+                  <input id="fDeviceName" type="text" placeholder="DESKTOP-3P2JGPD" />
+                  <button class="btn btn-soft" id="btnRandomDevice" type="button">Random</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 5: COOKIES -->
+            <div class="tab-pane" data-pane="cookies">
+              <div class="cookie-box">
+                <div class="cookie-actions-top">
+                  <div>
+                    <strong>Import / Export Cookies</strong>
+                    <p class="hint">Hỗ trợ JSON (Cookie-Editor, EditThisCookie, Playwright) và Netscape cookies.txt. Nạp trực tiếp nếu trình duyệt đang mở, hoặc lưu hàng chờ để nạp ngay khi mở.</p>
+                  </div>
+                  <div class="btn-group">
+                    <select id="fCookieFormat" class="select-compact">
+                      <option value="json">JSON</option>
+                      <option value="netscape">Netscape (.txt)</option>
+                    </select>
+                    <button class="btn btn-outline" id="btnExportCookies" type="button">Đọc Cookies</button>
+                    <button class="btn btn-soft" id="btnCopyCookies" type="button">Copy</button>
+                  </div>
+                </div>
+
+                <textarea id="fCookiesText" rows="10" placeholder='Dán JSON cookie [...] hoặc Netscape cookies.txt vào đây để Import, hoặc bấm "Đọc Cookies" khi trình duyệt đang mở...'></textarea>
+
+                <div class="cookie-actions-bottom">
+                  <button class="btn btn-primary" id="btnImportCookies" type="button">Import Cookies vào Profile</button>
+                  <button class="btn btn-danger-soft" id="btnClearBrowserData" type="button">Xóa sạch dữ liệu duyệt web &amp; cookies</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: LIVE SUMMARY SIDEBAR (matching screenshot 2) -->
+        <aside class="modal-right">
+          <div class="summary-card">
+            <h3>Thông số trình duyệt</h3>
+            <div class="summary-list">
+              <div class="sum-row"><span>Browser</span><strong id="sumBrowser">-</strong></div>
+              <div class="sum-row"><span>OS</span><strong id="sumOs">-</strong></div>
+              <div class="sum-row"><span>User agent</span><strong id="sumUa">Mặc định (Tự động)</strong></div>
+              <div class="sum-row"><span>Proxy</span><strong id="sumProxy">Direct</strong></div>
+              <div class="sum-row"><span>Language</span><strong id="sumLanguage">Theo IP Proxy</strong></div>
+              <div class="sum-row"><span>Timezone</span><strong id="sumTimezone">Theo IP Proxy</strong></div>
+              <div class="sum-row"><span>WebRTC</span><strong id="sumWebrtc">Base on IP</strong></div>
+              <div class="sum-row"><span>Geolocation</span><strong id="sumGeo">Prompt (Theo IP)</strong></div>
+              <div class="sum-row"><span>Screen</span><strong id="sumScreen">1600×900</strong></div>
+              <div class="sum-row"><span>GPU Chip</span><strong id="sumWebgl">Tự động (Seed)</strong></div>
+              <div class="sum-row"><span>Hardware</span><strong id="sumHardware">6 cores · 8 GB</strong></div>
+              <div class="sum-row"><span>Device / Seed</span><strong id="sumDevice">-</strong></div>
+            </div>
+            <div class="summary-tip">
+              Theo mặc định hệ thống đã tự tạo cấu hình chuẩn. Bạn có thể bấm <strong>🎲 Tạo mới ngẫu nhiên</strong> hoặc tùy chỉnh từng tab rồi bấm <strong>Lưu &amp; Mở trình duyệt</strong>.
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div class="modal-footer">
+        <div class="footer-left">
+          <span id="modalFeedback" class="feedback-msg"></span>
+        </div>
+        <div class="footer-right">
+          <button class="btn btn-soft" id="btnCancelModal" type="button">Hủy</button>
+          <button class="btn btn-outline" id="btnSaveOnly" type="button">Lưu cấu hình</button>
+          <button class="btn btn-primary" id="btnSaveAndLaunch" type="button">Lưu &amp; Mở trình duyệt</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dual-Engine Manager Modal -->
+  <div class="modal-backdrop hidden" id="engineModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-medium">
+      <div class="modal-header">
+        <div>
+          <h2>Quản lý Engine trình duyệt (Miễn phí · Không Key)</h2>
+          <p class="modal-sub">Tải và cập nhật Chrome (Fingerprint-Chromium) &amp; Firefox (Camoufox) trực tiếp từ GitHub</p>
+        </div>
+        <button class="icon-btn" id="btnCloseEngineModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="engine-card">
+          <div class="engine-row">
+            <span>Chrome (Fingerprint-Chromium):</span>
+            <strong id="engChrome">-</strong>
+          </div>
+          <div class="engine-row">
+            <span>Firefox (Camoufox):</span>
+            <strong id="engFirefox">-</strong>
+          </div>
+          <div class="engine-row">
+            <span>Yêu cầu License Key:</span>
+            <strong>Không cần (100% Open Source)</strong>
+          </div>
+        </div>
+
+        <div class="hw-card" style="margin-top: 14px;">
+          <strong>Tải / Cập nhật Engine</strong>
+          <p class="hint" style="margin: 6px 0 10px;">
+            Cả hai nhân trình duyệt đều không cần key và không giới hạn số lượng cửa sổ chạy cùng lúc.
+          </p>
+          <div class="btn-group">
+            <button class="btn btn-primary" id="btnDownloadChrome" type="button">Tải Chrome (Fingerprint-Chromium)</button>
+            <button class="btn btn-outline" id="btnDownloadFirefox" type="button">Tải Firefox (Camoufox)</button>
+          </div>
+          <p id="downloadStatusText" class="hint" style="margin-top: 8px;"></p>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span id="engineFeedback" class="feedback-msg"></span>
+        <button class="btn btn-soft" id="btnDoneEngineModal" type="button">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Workspace / Project Folder Modal -->
+  <div class="modal-backdrop hidden" id="workspaceModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-medium">
+      <div class="modal-header">
+        <div>
+          <h2>Chọn / Tạo Thư mục Dự án Lưu Profile</h2>
+          <p class="modal-sub">Mỗi dự án lưu dữ liệu, cookies và từng thư mục UUID profile ở một thư mục riêng biệt.</p>
+        </div>
+        <button class="icon-btn" id="btnCloseWorkspaceModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="wsPathInput">Đường dẫn thư mục dự án (nếu chưa tồn tại hệ thống sẽ tự tạo mới)</label>
+          <div class="input-with-btn">
+            <input id="wsPathInput" type="text" placeholder="D:\AntiProjects\DuAnMoi" />
+            <button class="btn btn-outline" id="btnPickFolderDialog" type="button">Chọn trên máy...</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Thư mục dự án gần đây</label>
+          <div id="wsRecentList" class="ws-recent-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span id="workspaceFeedback" class="feedback-msg"></span>
+        <div class="btn-group">
+          <button class="btn btn-soft" id="btnCancelWorkspaceModal" type="button">Hủy</button>
+          <button class="btn btn-primary" id="btnApplyWorkspace" type="button">Lưu &amp; Chuyển thư mục</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Color Picker Modal -->
+  <div class="modal-backdrop hidden" id="colorModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <div>
+          <h2>Thay đổi màu sắc Profile</h2>
+          <p class="modal-sub" id="colorTargetLabel">-</p>
+        </div>
+        <button class="icon-btn" id="btnCloseColorModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="color-swatches" id="colorSwatches">
+          <button type="button" class="color-swatch-btn" data-color="">Không màu</button>
+          <button type="button" class="color-swatch-btn" data-color="#1a73e8" style="--sw:#1a73e8">Xanh dương</button>
+          <button type="button" class="color-swatch-btn" data-color="#16a34a" style="--sw:#16a34a">Xanh lá</button>
+          <button type="button" class="color-swatch-btn" data-color="#dc2626" style="--sw:#dc2626">Đỏ</button>
+          <button type="button" class="color-swatch-btn" data-color="#ea580c" style="--sw:#ea580c">Cam</button>
+          <button type="button" class="color-swatch-btn" data-color="#ca8a04" style="--sw:#ca8a04">Vàng</button>
+          <button type="button" class="color-swatch-btn" data-color="#9333ea" style="--sw:#9333ea">Tím</button>
+          <button type="button" class="color-swatch-btn" data-color="#0891b2" style="--sw:#0891b2">Ngọc</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remote Port Launch Modal -->
+  <div class="modal-backdrop hidden" id="remotePortModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-sm">
+      <div class="modal-header">
+        <div>
+          <h2>Chạy với Remote Debugging Port</h2>
+          <p class="modal-sub" id="remotePortTargetLabel">-</p>
+        </div>
+        <button class="icon-btn" id="btnCloseRemoteModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="remotePortInput">Remote Port (để trống hoặc 0 để tự chọn cổng trống từ 9222)</label>
+          <input id="remotePortInput" type="number" min="0" max="65535" placeholder="9222" />
+        </div>
+        <p class="hint">Hỗ trợ nhân Chrome (Chromium 150) để kết nối Playwright / Puppeteer / Selenium qua CDP <code>http://127.0.0.1:&lt;port&gt;</code>.</p>
+      </div>
+      <div class="modal-footer">
+        <span></span>
+        <div class="btn-group">
+          <button class="btn btn-soft" id="btnCancelRemoteModal" type="button">Hủy</button>
+          <button class="btn btn-primary" id="btnConfirmRemoteLaunch" type="button">Mở với Port này</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Row Action Menu -->
+  <div class="context-menu hidden" id="rowActionMenu" role="menu">
+    <button type="button" class="ctx-item" data-menu-action="pin"><span>📌</span><span id="ctxPinLabel">Ghim lên đầu</span></button>
+    <button type="button" class="ctx-item" data-menu-action="edit"><span>✏️</span><span>Sửa</span></button>
+    <button type="button" class="ctx-item" data-menu-action="clone"><span>📋</span><span>Nhân bản</span></button>
+    <button type="button" class="ctx-item" data-menu-action="color"><span>🎨</span><span>Thay đổi màu sắc</span></button>
+    <button type="button" class="ctx-item" data-menu-action="import-cookie"><span>🍪</span><span>Import cookie</span></button>
+    <button type="button" class="ctx-item" data-menu-action="export-cookie"><span>📤</span><span>Export cookie</span></button>
+    <button type="button" class="ctx-item" data-menu-action="open-folder"><span>📁</span><span>Mở thư mục profile</span></button>
+    <button type="button" class="ctx-item" data-menu-action="shortcut"><span>↗️</span><span>Tạo shortcut ra Desktop</span></button>
+    <button type="button" class="ctx-item" data-menu-action="remote-port"><span>&gt;_</span><span>Chạy với remote port</span></button>
+    <button type="button" class="ctx-item" data-menu-action="http-request"><span>🌐</span><span>Gửi HTTP Request (Cookie/Proxy)</span></button>
+    <button type="button" class="ctx-item" data-menu-action="copy-id"><span>📋</span><span>Copy ID</span></button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item ctx-danger" data-menu-action="delete"><span>🗑️</span><span>Xóa profile</span></button>
+  </div>
+
+  <!-- API Gateway & MCP Settings Modal -->
+  <div class="modal-backdrop hidden" id="gatewayModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-medium">
+      <div class="modal-header">
+        <div>
+          <h2>API Gateway</h2>
+          <p class="modal-sub">API cục bộ và MCP server cho tự động hoá và AI agent.</p>
+        </div>
+        <button class="icon-btn" id="btnCloseGatewayModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="gw-section-title">Local API</div>
+        <div class="gw-card">
+          <div class="gw-row">
+            <div class="gw-row-info">
+              <div class="gw-row-title">Local API url</div>
+              <div class="gw-test-wrap">
+                <button type="button" class="link-btn" id="btnTestGatewayApi">Kiểm thử</button>
+                <span id="gwTestResult" class="hint"></span>
+              </div>
+            </div>
+            <div class="gw-url-box">
+              <input id="gwApiUrl" type="text" readonly value="http://localhost:9495" />
+              <button type="button" class="btn btn-outline btn-sm" id="btnCopyGatewayUrl" title="Copy URL">📋</button>
+            </div>
+          </div>
+
+          <div class="gw-row">
+            <div class="gw-row-info">
+              <div class="gw-row-title">Cho phép remote từ internet</div>
+              <div class="gw-row-desc">Cho phép gọi API /api/v1 từ máy khác trong mạng. Áp dụng đầy đủ khi khởi động lại server.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="gwAllowRemote" />
+              <span class="switch-ui"></span>
+            </label>
+          </div>
+
+          <div class="gw-row gw-row-grid">
+            <div class="field">
+              <label for="gwPort">Cổng API ưu tiên (Port)</label>
+              <input id="gwPort" type="number" min="1" max="65535" value="9495" />
+            </div>
+            <div class="field">
+              <label for="gwDefaultArgs">Tham số khởi chạy mặc định (Chrome)</label>
+              <input id="gwDefaultArgs" type="text" placeholder="Ví dụ: --mute-audio" />
+            </div>
+          </div>
+        </div>
+
+        <div class="gw-section-title" style="margin-top: 18px;">MCP</div>
+        <div class="gw-card">
+          <div class="gw-row">
+            <div class="gw-row-info">
+              <div class="gw-row-title">Bật MCP server cho AI agent</div>
+              <div class="gw-row-desc">Cho phép AI agent (Claude, Cursor...) quản lý profile qua MCP. Bấm Lưu sau khi đổi token, rồi dán cấu hình đã sao chép vào MCP client.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="gwMcpEnabled" />
+              <span class="switch-ui"></span>
+            </label>
+          </div>
+
+          <div id="gwMcpDetails" class="gw-mcp-details">
+            <div class="field">
+              <label for="gwMcpToken">MCP Bearer Token</label>
+              <div class="input-with-btn">
+                <input id="gwMcpToken" type="text" readonly />
+                <button type="button" class="btn btn-outline btn-sm" id="btnRegenerateMcpToken">Tạo lại token</button>
+              </div>
+            </div>
+            <div class="field" style="margin-top: 10px;">
+              <label for="gwMcpConfigPreview">Cấu hình MCP client (.mcp.json, Claude Desktop, Cursor)</label>
+              <textarea id="gwMcpConfigPreview" class="mono-box" rows="6" readonly></textarea>
+            </div>
+            <div class="btn-group" style="margin-top: 8px;">
+              <button type="button" class="btn btn-outline btn-sm" id="btnCopyMcpConfig">Sao chép cấu hình MCP</button>
+              <button type="button" class="btn btn-soft btn-sm" id="btnTestMcpServer">Kiểm thử MCP (initialize)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span id="gatewayFeedback" class="feedback-msg"></span>
+        <div class="btn-group">
+          <button class="btn btn-soft" id="btnCancelGatewayModal" type="button">Đóng</button>
+          <button class="btn btn-primary" id="btnSaveGateway" type="button">Lưu cài đặt</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shared Resources Modal (Groups / Proxies / Extensions) -->
+  <div class="modal-backdrop hidden" id="resourcesModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-medium">
+      <div class="modal-header">
+        <div>
+          <h2>Quản lý Tài nguyên (Groups · Proxies · Extensions)</h2>
+          <p class="modal-sub">Đồng bộ trực tiếp với AntiProfile Local API v1 (/api/v1/groups, /proxies, /extensions)</p>
+        </div>
+        <button class="icon-btn" id="btnCloseResourcesModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+      <nav class="tab-bar" role="tablist">
+        <button class="res-tab-btn tab-btn active" data-restab="groups" type="button">Groups</button>
+        <button class="res-tab-btn tab-btn" data-restab="proxies" type="button">Shared Proxies</button>
+        <button class="res-tab-btn tab-btn" data-restab="extensions" type="button">Extensions</button>
+      </nav>
+      <div class="modal-body">
+        <div class="res-pane tab-pane active" data-respane="groups">
+          <div class="input-with-btn" style="margin-bottom: 12px;">
+            <input id="resGroupName" type="text" placeholder="Tên group mới (vd: Marketing EU)" />
+            <button type="button" class="btn btn-primary" id="btnAddGroup">+ Thêm Group</button>
+          </div>
+          <div id="resGroupsList" class="res-list"></div>
+        </div>
+
+        <div class="res-pane tab-pane" data-respane="proxies">
+          <div class="input-with-btn" style="margin-bottom: 12px;">
+            <input id="resProxyRaw" type="text" placeholder="socks5://user:pass@ip:port hoặc ip:port:user:pass" />
+            <button type="button" class="btn btn-primary" id="btnAddProxy">+ Lưu Proxy</button>
+          </div>
+          <div id="resProxiesList" class="res-list"></div>
+        </div>
+
+        <div class="res-pane tab-pane" data-respane="extensions">
+          <div class="input-with-btn" style="margin-bottom: 12px;">
+            <input id="resExtPath" type="text" placeholder="Đường dẫn thư mục unpacked extension (có manifest.json)" />
+            <button type="button" class="btn btn-outline" id="btnPickExtFolder">Chọn thư mục...</button>
+            <button type="button" class="btn btn-primary" id="btnAddExtension">+ Thêm Ext</button>
+          </div>
+          <div id="resExtensionsList" class="res-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span id="resourcesFeedback" class="feedback-msg"></span>
+        <button class="btn btn-soft" id="btnDoneResourcesModal" type="button">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Profile HTTP Request Modal -->
+  <div class="modal-backdrop hidden" id="profileRequestModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-medium">
+      <div class="modal-header">
+        <div>
+          <h2>Gửi HTTP Request qua Profile (Proxy &amp; Cookie)</h2>
+          <p class="modal-sub" id="reqTargetLabel">-</p>
+        </div>
+        <button class="icon-btn" id="btnCloseReqModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-3">
+          <div class="field">
+            <label for="reqMethod">Method</label>
+            <select id="reqMethod">
+              <option value="GET">GET</option>
+              <option value="POST">POST</option>
+              <option value="PUT">PUT</option>
+              <option value="DELETE">DELETE</option>
+            </select>
+          </div>
+          <div class="field" style="grid-column: span 2;">
+            <label for="reqUrl">URL (http/https)</label>
+            <input id="reqUrl" type="text" value="https://api.ipify.org?format=json" />
+          </div>
+        </div>
+        <label class="check-row" style="margin-top: 8px; margin-bottom: 10px;">
+          <input type="checkbox" id="reqIncludeCookies" checked />
+          <span>Đính kèm Cookie đã lưu gần nhất của Profile</span>
+        </label>
+        <div class="field">
+          <label for="reqBody">Body (tùy chọn khi POST/PUT)</label>
+          <textarea id="reqBody" rows="3" placeholder='{"key": "value"}'></textarea>
+        </div>
+        <div class="field">
+          <label>Kết quả phản hồi <span id="reqMetaBadge" class="hint"></span></label>
+          <textarea id="reqResponseOut" class="mono-box" rows="7" readonly placeholder="Bấm Gửi Request để xem status, headers và body..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span id="reqFeedback" class="feedback-msg"></span>
+        <div class="btn-group">
+          <button class="btn btn-soft" id="btnCancelReqModal" type="button">Đóng</button>
+          <button class="btn btn-primary" id="btnSendProfileRequest" type="button">Gửi Request</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

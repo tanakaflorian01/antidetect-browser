@@ -1,0 +1,7 @@
+{
+  "port": 9495,
+  "allow_remote": false,
+  "mcp_enabled": false,
+  "mcp_token": "6UlWY_zPte4Q7ZoGpcd-etO1daDGjElv",
+  "default_launch_args": ""
+}
