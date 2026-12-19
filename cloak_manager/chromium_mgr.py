@@ -43,12 +43,16 @@ def supports_fingerprint_memory(executable_path: str) -> bool:
 
 def find_installed_chromium(preferred_version: str | None = None) -> dict[str, Any]:
     """Find installed fingerprint-chromium binary, preferring STABLE_CHROMIUM_TAG."""
-    root = get_chromium_install_root()
-    if not root.exists():
-        return {"installed": False, "version": None, "path": None, "supports_memory_flag": False}
+    empty = {"installed": False, "version": None, "path": None, "supports_memory_flag": False}
+    try:
+        root = get_chromium_install_root()
+        if not root.exists():
+            return empty
+        dirs = [p for p in root.iterdir() if p.is_dir()]
+    except OSError:
+        return empty
 
     exe_name = "chrome.exe" if platform.system() == "Windows" else "chrome"
-    dirs = [p for p in root.iterdir() if p.is_dir()]
 
     def _sort_key(p: Path) -> tuple[int, str]:
         if preferred_version and p.name == preferred_version:
@@ -59,16 +63,19 @@ def find_installed_chromium(preferred_version: str | None = None) -> dict[str, A
 
     dirs.sort(key=_sort_key, reverse=True)
     for ver_dir in dirs:
-        for exe in ver_dir.rglob(exe_name):
-            if exe.is_file():
-                exe_str = str(exe)
-                return {
-                    "installed": True,
-                    "version": ver_dir.name,
-                    "path": exe_str,
-                    "supports_memory_flag": supports_fingerprint_memory(exe_str),
-                }
-    return {"installed": False, "version": None, "path": None, "supports_memory_flag": False}
+        try:
+            for exe in ver_dir.rglob(exe_name):
+                if exe.is_file():
+                    exe_str = str(exe)
+                    return {
+                        "installed": True,
+                        "version": ver_dir.name,
+                        "path": exe_str,
+                        "supports_memory_flag": supports_fingerprint_memory(exe_str),
+                    }
+        except OSError:
+            continue
+    return empty
 
 
 def download_latest_chromium() -> dict[str, Any]:

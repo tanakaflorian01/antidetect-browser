@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 
 from cloak_manager.models import (
@@ -34,12 +35,36 @@ class TestModels(unittest.TestCase):
         args = kwargs["args"]
         self.assertEqual(kwargs["headless"], False)
         self.assertEqual(kwargs["no_viewport"], True)
-        self.assertEqual(
-            kwargs["ignore_default_args"],
-            ["--enable-automation", "--enable-unsafe-swiftshader"],
-        )
+        self.assertIs(kwargs["ignore_default_args"], True)
+        self.assertIn("--user-data-dir=./data/profiles/p1/browser_data", args)
+        self.assertIn("--no-first-run", args)
+        self.assertIn("--no-default-browser-check", args)
+        self.assertIn("--remote-debugging-pipe", args)
         self.assertIn("--ignore-gpu-blocklist", args)
+        if os.name == "nt":
+            self.assertNotIn("--no-sandbox", args)
         self.assertEqual(profile["connection"]["block_port_scan"], "")
+
+        kw_proxy = build_chromium_launch_kwargs(
+            profile,
+            "./data/profiles/p1/browser_data",
+            executable_path="C:/chrome.exe",
+            proxy_override={"server": "http://127.0.0.1:50505", "bypass": "localhost,.internal"},
+        )
+        self.assertIn("--proxy-server=http://127.0.0.1:50505", kw_proxy["args"])
+        self.assertIn("--proxy-bypass-list=localhost,.internal", kw_proxy["args"])
+        self.assertIn("--disable-session-crashed-bubble", args)
+
+        kw_native = build_chromium_launch_kwargs(
+            profile,
+            "./data/profiles/p1/browser_data",
+            executable_path="C:/chrome.exe",
+            max_display=(1536, 816),
+            include_debugging_pipe=False,
+        )
+        self.assertNotIn("--remote-debugging-pipe", kw_native["args"])
+        self.assertIn("--disable-session-crashed-bubble", kw_native["args"])
+        self.assertIn("--start-maximized", kw_native["args"])
         self.assertIn("--fingerprint=42424", args)
         self.assertIn("--fingerprint-platform=windows", args)
         self.assertIn("--fingerprint-brand=Chrome", args)

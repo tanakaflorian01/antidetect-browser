@@ -13,7 +13,15 @@ const state = {
   colorTargetId: null,
   remoteTargetId: null,
   reqTargetId: null,
+  qcTargetId: null,
+  qcSites: [],
+  qcLastReport: null,
   downloadPollTimer: null,
+  isPopulatingModal: false,
+  lastHardwareAudit: null,
+  auditTimer: null,
+  auditReqSeq: 0,
+  hardwarePresets: [],
   radioValues: {
     tabMode: "single_initial",
     webrtcMode: "base_on_ip",
@@ -27,7 +35,7 @@ const state = {
   },
 };
 
-const CPU_PRESETS = ["2", "4", "6", "8", "12", "16", "24", "32", "48", "64", "96", "128", "156", "256"];
+const CPU_PRESETS = ["2", "4", "6", "8", "10", "12", "14", "16", "20", "24", "32", "48", "64", "96", "128", "156", "256"];
 const MEMORY_PRESETS = ["2", "4", "8", "16", "32", "64", "128", "156", "256", "512"];
 
 const $ = (id) => document.getElementById(id);
@@ -104,6 +112,7 @@ function bindSegmentedControls() {
         setSegmentedValue(group, btn.dataset.value);
         syncModalConditionalFields();
         updateLiveSummary();
+        runHardwareAudit(false);
       });
     });
   });
@@ -170,7 +179,7 @@ function syncModalConditionalFields() {
   $("fAllowJsGpuFallback").disabled = !webglMasked;
 
   const selGpu = getGpuSelection();
-  const osKey = $("fOsChoice").value.startsWith("macos") ? "macos" : $("fOsChoice").value;
+  const osKey = $("fOsChoice").value || "windows";
   const gpus = state.gpusByOs[osKey] || [];
   const matched = selGpu.renderer ? gpus.find((g) => g.renderer === selGpu.renderer) : null;
   const isNative =
@@ -334,7 +343,7 @@ function updateLiveSummary() {
 }
 
 async function fetchGpusForOs(osChoice) {
-  const key = osChoice.startsWith("macos") ? "macos" : osChoice;
+  const key = osChoice || "windows";
   if (state.gpusByOs[key]) return state.gpusByOs[key];
   try {
     const res = await apiFetch(`/api/engine/gpus?os=${encodeURIComponent(key)}`);
@@ -343,6 +352,277 @@ async function fetchGpusForOs(osChoice) {
   } catch {
     return [];
   }
+}
+
+async function refreshHardwarePresets(osChoice, browser) {
+  const sel = $("fHwPreset");
+  const curVal = sel.value;
+  try {
+    const qs = new URLSearchParams();
+    if (osChoice) qs.set("os", osChoice);
+    if (browser) qs.set("browser", browser);
+    const res = await apiFetch(`/api/hardware/presets?${qs.toString()}`);
+    const presets = res.presets || [];
+    state.hardwarePresets = presets;
+    sel.innerHTML =
+      `<option value="">Chọn cấu hình mẫu chuẩn theo OS...</option>` +
+      presets
+        .map(
+          (p) =>
+            `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)} (${p.hardware_concurrency}C · ${p.device_memory}GB · ${escapeHtml(p.screen_preset)})</option>`
+        )
+        .join("");
+    if (presets.some((p) => p.id === curVal)) {
+      sel.value = curVal;
+    }
+  } catch {
+    sel.innerHTML = `<option value="">Không tải được danh sách mẫu</option>`;
+  }
+}
+
+function clearFieldAuditClasses() {
+  [
+    "fCpuCores",
+    "fCpuCustom",
+    "fDeviceMemory",
+    "fMemoryCustom",
+    "fScreenPreset",
+    "fScreenWidth",
+    "fScreenHeight",
+    "fWebglRenderer",
+    "fCustomGpuRenderer",
+    "fDeviceName",
+    "fUserAgent",
+    "fOsChoice",
+  ].forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.classList.remove("field-warning", "field-error");
+    }
+  });
+}
+
+function renderHardwareAudit(audit) {
+  state.lastHardwareAudit = audit || null;
+  clearFieldAuditClasses();
+
+  const alertBox = $("hwCompatAlert");
+  const sumBox = $("sumCompatBox");
+  const hwBadge = $("tabHardwareWarn");
+  const swBadge = $("tabSoftwareWarn");
+  const alertFixBtn = $("btnAutoFitFromAlert");
+  const sideFixBtn = $("btnAutoFitSidebar");
+
+  if (!audit) return;
+
+  const issues = audit.issues || [];
+  const level = audit.level || (audit.ok ? "ok" : "warning");
+  const score = audit.score ?? 100;
+  const errCount = audit.error_count || 0;
+  const warnCount = audit.warning_count || 0;
+
+  alertBox.className = `compat-alert ${level}`;
+  sumBox.className = `sum-compat-box ${level}`;
+  $("hwCompatScore").textContent = `${score}/100`;
+  $("sumCompatScore").textContent = `${score}/100`;
+  $("sumCompatTier").textContent = `Nhóm: ${audit.tier?.label || "-"}`;
+
+  if (audit.ok) {
+    $("hwCompatTitle").textContent = "✓ Cấu hình phần cứng & RAM đồng bộ";
+    $("sumCompatBadge").textContent = "✓ Cấu hình hợp lệ";
+    $("hwCompatList").innerHTML = "";
+    $("hwCompatList").classList.add("hidden");
+    $("sumCompatList").innerHTML = "";
+    $("sumCompatList").classList.add("hidden");
+    alertFixBtn.classList.add("hidden");
+    sideFixBtn.classList.add("hidden");
+  } else {
+    const summaryParts = [];
+    if (errCount > 0) summaryParts.push(`${errCount} lỗi`);
+    if (warnCount > 0) summaryParts.push(`${warnCount} cảnh báo`);
+    const summaryText = summaryParts.join(" · ");
+    $("hwCompatTitle").textContent =
+      level === "error"
+        ? `⛔ Phát hiện cấu hình không hợp lệ (${summaryText})`
+        : `⚠ Cảnh báo cấu hình chưa đồng bộ (${summaryText})`;
+    $("sumCompatBadge").textContent = level === "error" ? `⛔ ${summaryText}` : `⚠ ${summaryText}`;
+
+    $("hwCompatList").innerHTML = issues
+      .map((i) => {
+        const icon = i.severity === "error" ? "⛔" : "⚠";
+        const sugg = i.suggestion ? `<span class="compat-suggestion">Gợi ý: ${escapeHtml(i.suggestion)}</span>` : "";
+        return `<li class="compat-item"><strong>${icon} ${escapeHtml(i.title)}:</strong> ${escapeHtml(i.message)}${sugg}</li>`;
+      })
+      .join("");
+    $("hwCompatList").classList.remove("hidden");
+
+    $("sumCompatList").innerHTML = issues
+      .slice(0, 4)
+      .map((i) => `<li>${i.severity === "error" ? "⛔" : "⚠"} ${escapeHtml(i.title)}</li>`)
+      .join("");
+    if (issues.length > 4) {
+      $("sumCompatList").innerHTML += `<li>… và ${issues.length - 4} mục khác (xem tab Hardware)</li>`;
+    }
+    $("sumCompatList").classList.remove("hidden");
+    alertFixBtn.classList.remove("hidden");
+    sideFixBtn.classList.remove("hidden");
+  }
+
+  const updateTabBadge = (badgeEl, tabName) => {
+    const tabIssues = issues.filter((i) => i.tab === tabName);
+    if (!tabIssues.length) {
+      badgeEl.textContent = "";
+      badgeEl.className = "tab-warn-badge hidden";
+      return;
+    }
+    const hasErr = tabIssues.some((i) => i.severity === "error");
+    badgeEl.textContent = String(tabIssues.length);
+    badgeEl.className = `tab-warn-badge ${hasErr ? "err" : "warn"}`;
+  };
+  updateTabBadge(hwBadge, "hardware");
+  updateTabBadge(swBadge, "software");
+
+  const fieldMap = {
+    hardware_concurrency: ["fCpuCores", "fCpuCustom"],
+    device_memory: ["fDeviceMemory", "fMemoryCustom"],
+    screen_preset: ["fScreenPreset", "fScreenWidth", "fScreenHeight"],
+    webgl_renderer: ["fWebglRenderer", "fCustomGpuRenderer"],
+    device_name: ["fDeviceName"],
+    user_agent: ["fUserAgent"],
+    os: ["fOsChoice"],
+  };
+  const fieldSeverity = {};
+  for (const issue of issues) {
+    const f = issue.field;
+    if (!f) continue;
+    if (issue.severity === "error" || fieldSeverity[f] !== "error") {
+      fieldSeverity[f] = issue.severity;
+    }
+  }
+  for (const [field, sev] of Object.entries(fieldSeverity)) {
+    const ids = fieldMap[field] || [];
+    const cls = sev === "error" ? "field-error" : "field-warning";
+    ids.forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.add(cls);
+    });
+  }
+}
+
+async function runHardwareAudit(immediate = false) {
+  if (state.auditTimer) {
+    clearTimeout(state.auditTimer);
+    state.auditTimer = null;
+  }
+  const exec = async () => {
+    const seq = ++state.auditReqSeq;
+    try {
+      const payload = collectModalPayload();
+      const res = await apiFetch("/api/hardware/check", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (seq !== state.auditReqSeq) return state.lastHardwareAudit;
+      renderHardwareAudit(res.audit);
+      return res.audit;
+    } catch {
+      return state.lastHardwareAudit;
+    }
+  };
+  if (immediate) return await exec();
+  return new Promise((resolve) => {
+    state.auditTimer = setTimeout(async () => {
+      state.auditTimer = null;
+      resolve(await exec());
+    }, 90);
+  });
+}
+
+async function applyHardwareRecommendation({ presetId = null, randomize = false, toastMsg = "" } = {}) {
+  const prevPop = state.isPopulatingModal;
+  state.isPopulatingModal = true;
+  try {
+    const payload = collectModalPayload();
+    const res = await apiFetch("/api/hardware/recommend", {
+      method: "POST",
+      body: JSON.stringify({
+        profile: payload,
+        preset_id: presetId || null,
+        randomize: Boolean(randomize),
+      }),
+    });
+    const hw = res.hardware || {};
+    const sw = res.software || {};
+    const nextOs = sw.os || $("fOsChoice").value;
+    if (sw.os) {
+      $("fOsChoice").value = nextOs;
+    }
+    if (sw.device_name !== undefined) {
+      $("fDeviceName").value = sw.device_name || "";
+    }
+    if (hw.seed !== undefined && hw.seed !== null) {
+      $("fSeed").value = String(hw.seed);
+    }
+    if (hw.mac_address) {
+      $("fMacAddress").value = hw.mac_address;
+    }
+    if (hw.screen_preset !== undefined) {
+      $("fScreenPreset").value = hw.screen_preset || "auto";
+      $("fScreenWidth").value = hw.screen_width ?? "";
+      $("fScreenHeight").value = hw.screen_height ?? "";
+    }
+    if ("hardware_concurrency" in hw) {
+      setCpuValue(hw.hardware_concurrency ?? "");
+    }
+    if ("device_memory" in hw) {
+      setMemoryValue(hw.device_memory ?? "");
+    }
+    if (hw.webgl_metadata_mode) {
+      setSegmentedValue("webglMetaMode", hw.webgl_metadata_mode);
+    }
+    if ("allow_js_gpu_fallback" in hw) {
+      $("fAllowJsGpuFallback").checked = Boolean(hw.allow_js_gpu_fallback);
+    }
+    $("fCustomGpuEnabled").checked = false;
+    $("fCustomGpuVendor").value = "";
+    $("fCustomGpuRenderer").value = "";
+
+    await populateGpuSelects(nextOs, hw.webgl_vendor || "", hw.webgl_renderer || "");
+    await refreshHardwarePresets(nextOs, $("fBrowser").value);
+    syncModalConditionalFields();
+    updateLiveSummary();
+    if (res.audit) {
+      renderHardwareAudit(res.audit);
+    } else {
+      await runHardwareAudit(true);
+    }
+    if (toastMsg) showToast(toastMsg, "ok");
+    return res.audit;
+  } catch (err) {
+    showToast(`Không thể tự động điều chỉnh: ${err.message}`, "err");
+    return null;
+  } finally {
+    state.isPopulatingModal = prevPop;
+  }
+}
+
+async function confirmSaveWithAudit() {
+  const audit = await runHardwareAudit(true);
+  if (!audit || audit.ok) return true;
+  const lines = (audit.issues || []).map((i) => `- [${i.severity === "error" ? "LỖI" : "CẢNH BÁO"}] ${i.title}`);
+  const msg =
+    `Cấu hình phần cứng/RAM hiện tại chưa đồng bộ (điểm ${audit.score}/100):\n\n` +
+    lines.join("\n") +
+    `\n\nBấm OK để vẫn lưu cấu hình này, hoặc Cancel để quay lại tab Hardware chỉnh sửa.`;
+  const proceed = window.confirm(msg);
+  if (!proceed) {
+    switchTab("hardware");
+    const alertEl = $("hwCompatAlert");
+    if (alertEl && alertEl.scrollIntoView) {
+      alertEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+  return proceed;
 }
 
 async function populateGpuSelects(osChoice, selectedVendor, selectedRenderer) {
@@ -569,8 +849,11 @@ function renderProfiles() {
 
   const total = state.profiles.length;
   const runningCount = state.profiles.filter((p) => p.running).length;
+  const warnCount = state.profiles.filter((p) => p.hardware_audit && !p.hardware_audit.ok).length;
   $("statTotal").textContent = total;
   $("statRunning").textContent = runningCount;
+  $("statWarnings").textContent = warnCount;
+  $("statWarningsWrap").classList.toggle("hidden", warnCount === 0);
 
   const filtered = state.profiles
     .filter((p) => {
@@ -612,13 +895,26 @@ function renderProfiles() {
       const gpuShort = hw.webgl_renderer ? shortenGpuName(hw.webgl_renderer) : "";
       const tabBadge = quick.tab_mode === "single_locked" ? "Khóa 1 Tab" : quick.tab_mode === "single_initial" ? "1 Tab" : "Đa Tab";
       const seedBadge = `Seed ${hw.seed || "-"}`;
+      const audit = p.hardware_audit;
+      let auditBadgeHtml = "";
+      if (audit && !audit.ok) {
+        const isErr = audit.level === "error";
+        const issueCount = (audit.issues || []).length;
+        const tipText = (audit.issues || []).map((i) => `${i.title}: ${i.message}`).join(" | ");
+        const badgeLabel = isErr ? `⛔ ${issueCount} lỗi cấu hình` : `⚠ ${issueCount} cảnh báo`;
+        auditBadgeHtml = `<button type="button" class="meta-badge ${isErr ? "badge-err" : "badge-warn"}" data-action="fix-hardware" data-id="${escapeHtml(p.id)}" title="${escapeHtml(tipText)}">${escapeHtml(badgeLabel)}</button>`;
+      }
 
       const proxyText = conn.proxy_enabled
         ? `${(conn.proxy_type || "http").toUpperCase()} · ${escapeHtml(conn.proxy_host)}:${escapeHtml(conn.proxy_port)}`
         : "Direct (IP máy)";
 
+      const runLabel =
+        sess.launch_mode === "native"
+          ? "● Đang chạy (Native 0-CDP)"
+          : `● Đang chạy (${sess.tab_count || 1} tab)`;
       const statusHtml = p.running
-        ? `<span class="status-badge running">● Đang chạy (${sess.tab_count || 1} tab)</span>
+        ? `<span class="status-badge running">${escapeHtml(runLabel)}</span>
            ${sess.remote_port ? `<div><button type="button" class="port-badge" data-action="copy-port" data-port="${escapeHtml(sess.remote_port)}" title="Bấm để copy URL CDP">Port ${escapeHtml(sess.remote_port)}</button></div>` : ""}
            <div class="prof-sub" title="${escapeHtml(sess.current_url || "")}">${escapeHtml((sess.current_url || "").slice(0, 42))}</div>`
         : `<span class="status-badge stopped">○ Đã dừng</span>
@@ -654,6 +950,7 @@ function renderProfiles() {
               ${gpuShort ? `<span class="meta-badge" title="${escapeHtml(hw.webgl_renderer)}">${escapeHtml(gpuShort)}</span>` : ""}
               <span class="meta-badge">${escapeHtml(seedBadge)}</span>
               <span class="meta-badge">${escapeHtml(tabBadge)}</span>
+              ${auditBadgeHtml}
             </div>
           </td>
           <td>
@@ -664,6 +961,7 @@ function renderProfiles() {
           <td>
             <div class="actions-cell">
               ${launchOrStopBtn}
+              <button class="btn btn-sm btn-outline" data-action="quick-check" data-id="${escapeHtml(p.id)}" title="Kiểm tra nhanh Anti-Bot &amp; chấm điểm tự động">🛡️ Test</button>
               <button class="btn btn-sm btn-outline btn-kebab" data-action="menu" data-id="${escapeHtml(p.id)}" title="Menu thao tác">⋮</button>
             </div>
           </td>
@@ -674,12 +972,14 @@ function renderProfiles() {
 }
 
 async function populateModal(profile, initialTab = "quick") {
-  const isEdit = Boolean(profile && profile.id);
-  state.editingId = isEdit ? profile.id : null;
-  state.editingPinned = isEdit ? Boolean(profile.pinned) : false;
-  state.editingColor = isEdit ? profile.color || "" : "";
-  $("modalFeedback").textContent = "";
-  $("modalFeedback").className = "feedback-msg";
+  state.isPopulatingModal = true;
+  try {
+    const isEdit = Boolean(profile && profile.id);
+    state.editingId = isEdit ? profile.id : null;
+    state.editingPinned = isEdit ? Boolean(profile.pinned) : false;
+    state.editingColor = isEdit ? profile.color || "" : "";
+    $("modalFeedback").textContent = "";
+    $("modalFeedback").className = "feedback-msg";
 
   const p = profile || {
     name: `Profile ${Math.floor(1000 + Math.random() * 8999)}`,
@@ -836,6 +1136,7 @@ async function populateModal(profile, initialTab = "quick") {
   $("profileModal").classList.remove("hidden");
 
   await populateGpuSelects(s.os || "windows", h.webgl_vendor || "", h.webgl_renderer || "");
+  await refreshHardwarePresets(s.os || "windows", s.browser || "chrome");
   if (h.webgl_renderer) {
     const gpus = await fetchGpusForOs(s.os || "windows");
     const matched = gpus.some((g) => g.renderer === h.webgl_renderer);
@@ -847,6 +1148,10 @@ async function populateModal(profile, initialTab = "quick") {
     }
   }
   updateLiveSummary();
+  await runHardwareAudit(true);
+  } finally {
+    state.isPopulatingModal = false;
+  }
 }
 
 function collectModalPayload() {
@@ -1040,19 +1345,97 @@ function bindEvents() {
 
   // Update summary & conditional visibility on any input change inside modal
   $("profileModal").addEventListener("input", () => {
+    if (state.isPopulatingModal) return;
     syncModalConditionalFields();
     updateLiveSummary();
+    runHardwareAudit(false);
   });
   $("profileModal").addEventListener("change", async (e) => {
-    if (e.target.id === "fOsChoice" || e.target.id === "fBrowser") {
+    if (state.isPopulatingModal) return;
+    const targetId = e.target.id;
+    const autoSync = $("fAutoSyncHardware").checked;
+
+    if (targetId === "fOsChoice") {
+      const nextOs = $("fOsChoice").value;
+      await populateGpuSelects(nextOs, "", "");
+      await refreshHardwarePresets(nextOs, $("fBrowser").value);
+      syncModalConditionalFields();
+      updateLiveSummary();
+      if (autoSync) {
+        await applyHardwareRecommendation({
+          toastMsg: "Đã tự động điều chỉnh phần cứng & RAM khớp hệ điều hành",
+        });
+      } else {
+        await runHardwareAudit(true);
+      }
+      return;
+    }
+
+    if (targetId === "fBrowser") {
       const curSel = getGpuSelection();
-      await populateGpuSelects($("fOsChoice").value, e.target.id === "fBrowser" ? curSel.vendor : "", e.target.id === "fBrowser" ? curSel.renderer : "");
-    } else if (e.target.id === "fWebglVendor") {
+      const osVal = $("fOsChoice").value;
+      await populateGpuSelects(osVal, curSel.vendor, curSel.renderer);
+      await refreshHardwarePresets(osVal, $("fBrowser").value);
+      syncModalConditionalFields();
+      updateLiveSummary();
+      const audit = await runHardwareAudit(true);
+      if (
+        autoSync &&
+        audit &&
+        (audit.issues || []).some((i) => i.code === "GPU_NON_NATIVE_ENGINE" || i.code === "GPU_OS_MISMATCH")
+      ) {
+        await applyHardwareRecommendation({
+          toastMsg: "Đã tự động chọn lại GPU thuần C++ khớp nhân trình duyệt",
+        });
+      }
+      return;
+    }
+
+    if (targetId === "fWebglVendor") {
       const gpus = await fetchGpusForOs($("fOsChoice").value);
       refreshRendererSelect(gpus, $("fWebglVendor").value, "");
+      syncModalConditionalFields();
+      updateLiveSummary();
+      const audit = await runHardwareAudit(true);
+      if (
+        autoSync &&
+        $("fWebglRenderer").value &&
+        audit &&
+        (audit.issues || []).some((i) =>
+          ["CPU_GPU_TIER_MISMATCH", "CPU_EXTREME_HIGH", "RAM_EXCEEDS_CHROME_SPEC", "RAM_TOO_LOW_FOR_SPEC", "SCREEN_GPU_MISMATCH"].includes(i.code)
+        )
+      ) {
+        await applyHardwareRecommendation({
+          toastMsg: "Đã tự động điều chỉnh CPU / RAM / màn hình khớp với GPU đã chọn",
+        });
+      }
+      return;
     }
+
+    if (targetId === "fWebglRenderer") {
+      syncModalConditionalFields();
+      updateLiveSummary();
+      const audit = await runHardwareAudit(true);
+      if (
+        autoSync &&
+        $("fWebglRenderer").value &&
+        audit &&
+        (audit.issues || []).some((i) =>
+          ["CPU_GPU_TIER_MISMATCH", "CPU_EXTREME_HIGH", "RAM_EXCEEDS_CHROME_SPEC", "RAM_TOO_LOW_FOR_SPEC", "SCREEN_GPU_MISMATCH"].includes(i.code)
+        )
+      ) {
+        await applyHardwareRecommendation({
+          toastMsg: "Đã tự động điều chỉnh CPU / RAM / màn hình khớp với GPU đã chọn",
+        });
+      }
+      return;
+    }
+
     syncModalConditionalFields();
     updateLiveSummary();
+    if (targetId !== "fHwPreset") {
+      runHardwareAudit(false);
+    }
   });
 
   document.querySelectorAll(".chip-btn[data-url]").forEach((btn) => {
@@ -1080,34 +1463,35 @@ function bindEvents() {
   $("btnRandomDevice").addEventListener("click", () => {
     $("fDeviceName").value = randomDeviceName($("fOsChoice").value);
     updateLiveSummary();
+    runHardwareAudit(false);
   });
 
-  $("btnRandomizeAll").addEventListener("click", async () => {
-    const coresPool = ["4", "6", "8", "12", "16", "24", "32", "64"];
-    const ramPool = ["4", "8", "16", "32", "64", "128", "156"];
-    const screenPool = ["1366x768", "1536x864", "1600x900", "1920x1080"];
-    const chosenScreen = screenPool[Math.floor(Math.random() * screenPool.length)];
-    $("fSeed").value = String(Math.floor(10000 + Math.random() * 89999));
-    $("fMacAddress").value = randomMac();
-    $("fDeviceName").value = randomDeviceName($("fOsChoice").value);
-    setCpuValue(coresPool[Math.floor(Math.random() * coresPool.length)]);
-    setMemoryValue(ramPool[Math.floor(Math.random() * ramPool.length)]);
-    $("fScreenPreset").value = chosenScreen;
-    $("fCustomGpuEnabled").checked = false;
-    $("fAllowJsGpuFallback").checked = false;
-    const gpus = await fetchGpusForOs($("fOsChoice").value);
-    const isFirefox = $("fBrowser").value === "firefox";
-    const pool = isFirefox
-      ? gpus.filter((g) => g.camoufox_native)
-      : gpus.filter((g) => g.chrome_cpp_native);
-    const usePool = pool.length > 0 ? pool : gpus;
-    if (usePool.length > 0) {
-      const pick = usePool[Math.floor(Math.random() * usePool.length)];
-      await populateGpuSelects($("fOsChoice").value, pick.vendor, pick.renderer);
+  $("btnApplyHwPreset").addEventListener("click", async () => {
+    const presetId = $("fHwPreset").value;
+    if (!presetId) {
+      showToast("Hãy chọn một cấu hình mẫu trong danh sách trước", "info");
+      return;
     }
-    syncModalConditionalFields();
-    updateLiveSummary();
-    showToast("Đã tạo ngẫu nhiên thông số phần cứng & GPU mới", "info");
+    await applyHardwareRecommendation({
+      presetId,
+      toastMsg: "Đã áp dụng cấu hình mẫu chuẩn",
+    });
+  });
+
+  const handleAutoFitClick = async () => {
+    await applyHardwareRecommendation({
+      toastMsg: "Đã tự động điều chỉnh phần cứng & RAM khớp cấu hình",
+    });
+  };
+  $("btnAutoFitHardware").addEventListener("click", handleAutoFitClick);
+  $("btnAutoFitFromAlert").addEventListener("click", handleAutoFitClick);
+  $("btnAutoFitSidebar").addEventListener("click", handleAutoFitClick);
+
+  $("btnRandomizeAll").addEventListener("click", async () => {
+    await applyHardwareRecommendation({
+      randomize: true,
+      toastMsg: "Đã tạo ngẫu nhiên cấu hình phần cứng & RAM đồng bộ",
+    });
   });
 
   $("btnParseProxy").addEventListener("click", async () => {
@@ -1168,6 +1552,7 @@ function bindEvents() {
 
   $("btnSaveOnly").addEventListener("click", async () => {
     try {
+      if (!(await confirmSaveWithAudit())) return;
       await saveProfileFromModal();
       await refreshProfiles();
       $("profileModal").classList.add("hidden");
@@ -1179,6 +1564,7 @@ function bindEvents() {
 
   $("btnSaveAndLaunch").addEventListener("click", async () => {
     try {
+      if (!(await confirmSaveWithAudit())) return;
       const profile = await saveProfileFromModal();
       await refreshProfiles();
       $("profileModal").classList.add("hidden");
@@ -1274,6 +1660,12 @@ function bindEvents() {
       await stopProfile(id);
     } else if (action === "copy-port") {
       await copyTextSafe(`http://127.0.0.1:${btn.dataset.port}`, `Đã copy http://127.0.0.1:${btn.dataset.port}`);
+    } else if (action === "fix-hardware") {
+      const prof = state.profiles.find((p) => p.id === id);
+      if (prof) await populateModal(prof, "hardware");
+    } else if (action === "quick-check") {
+      closeContextMenu();
+      await openQuickCheckModal(id);
     } else if (action === "menu") {
       e.stopPropagation();
       if (state.activeMenuProfileId === id && !$("rowActionMenu").classList.contains("hidden")) {
@@ -1357,6 +1749,8 @@ function bindEvents() {
       $("remotePortModal").classList.remove("hidden");
     } else if (action === "http-request") {
       openRequestModal(id, prof?.name || id);
+    } else if (action === "quick-check") {
+      await openQuickCheckModal(id);
     } else if (action === "copy-id") {
       await copyTextSafe(id, `Đã copy ID: ${id}`);
     } else if (action === "delete") {
@@ -1527,6 +1921,28 @@ function bindEvents() {
   $("btnCloseReqModal").addEventListener("click", () => $("profileRequestModal").classList.add("hidden"));
   $("btnCancelReqModal").addEventListener("click", () => $("profileRequestModal").classList.add("hidden"));
   $("btnSendProfileRequest").addEventListener("click", sendProfileHttpRequest);
+
+  // Quick Anti-Bot & Fingerprint Diagnostic Modal
+  $("btnCloseQuickCheckModal").addEventListener("click", () => $("quickCheckModal").classList.add("hidden"));
+  $("btnDoneQuickCheckModal").addEventListener("click", () => $("quickCheckModal").classList.add("hidden"));
+  $("btnRunQuickCheck").addEventListener("click", runQuickCheck);
+  $("btnCopyQuickCheckReport").addEventListener("click", copyQuickCheckReport);
+  $("btnSelectCoreTestSites").addEventListener("click", () => {
+    document.querySelectorAll("#qcSitesList input.qc-site-chk").forEach((chk) => {
+      chk.checked = chk.dataset.default === "1";
+    });
+  });
+  $("btnSelectAllTestSites").addEventListener("click", () => {
+    document.querySelectorAll("#qcSitesList input.qc-site-chk").forEach((chk) => {
+      chk.checked = true;
+    });
+  });
+  $("btnOpenSelectedSites").addEventListener("click", () => openQuickCheckTestSites());
+  $("qcSitesList").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-open-site-id]");
+    if (!btn) return;
+    openQuickCheckTestSites({ siteIds: [btn.dataset.openSiteId] });
+  });
 }
 
 // ---------------- API Gateway & MCP helpers ----------------
@@ -1882,6 +2298,245 @@ async function init() {
   bindEvents();
   await Promise.all([refreshWorkspace(), refreshEngine(), refreshProfiles()]);
   setInterval(refreshProfiles, 3000);
+}
+
+// ---------------- Quick Anti-Bot & Fingerprint Diagnostics ----------------
+
+async function loadDiagnosticSites() {
+  if (state.qcSites && state.qcSites.length > 0) return state.qcSites;
+  try {
+    const res = await apiFetch("/api/diagnostics/sites");
+    state.qcSites = res.sites || [];
+  } catch (err) {
+    state.qcSites = [];
+    $("qcFeedback").textContent = `Không tải được danh sách trang test: ${err.message}`;
+  }
+  return state.qcSites;
+}
+
+function renderQuickCheckSites() {
+  const box = $("qcSitesList");
+  if (!state.qcSites.length) {
+    box.innerHTML = `<div class="hint">Không có trang kiểm tra khả dụng.</div>`;
+    return;
+  }
+  box.innerHTML = state.qcSites
+    .map((site) => {
+      const checked = site.default_selected ? "checked" : "";
+      const defFlag = site.default_selected ? "1" : "0";
+      const manualTag = site.requires_manual ? " · Thủ công" : "";
+      return `<div class="qc-site-row">
+        <label class="qc-site-main">
+          <input type="checkbox" class="qc-site-chk" value="${escapeHtml(site.id)}" data-default="${defFlag}" ${checked} />
+          <div>
+            <div class="qc-site-title">${escapeHtml(site.name)}</div>
+            <div class="qc-site-sub">${escapeHtml(site.expected || "")}</div>
+            <div class="qc-site-note">${escapeHtml((site.note || "") + manualTag)}</div>
+          </div>
+        </label>
+        <button type="button" class="btn btn-soft btn-sm" data-open-site-id="${escapeHtml(site.id)}" title="${escapeHtml(site.url)}">Mở</button>
+      </div>`;
+    })
+    .join("");
+}
+
+function resetQuickCheckReportUI(prof) {
+  state.qcLastReport = null;
+  $("btnCopyQuickCheckReport").disabled = true;
+  $("qcTlsBox").classList.add("hidden");
+  $("qcTlsContent").textContent = "";
+
+  const hwAudit = prof?.hardware_audit;
+  $("qcScoreBanner").className = "qc-score-banner idle";
+  if (hwAudit) {
+    $("qcOverallScore").textContent = `${hwAudit.score}/100`;
+    $("qcOverallStatus").textContent = hwAudit.ok
+      ? "Cấu hình tĩnh hợp lệ — bấm 'Chạy chấm điểm tự động' để đo trong trình duyệt"
+      : `Cấu hình tĩnh có ${(hwAudit.issues || []).length} điểm cần chú ý — bấm 'Chạy chấm điểm tự động' để đo trực tiếp`;
+    $("qcSummaryCounts").textContent = "Điểm hiện tại mới tính phần cứng/RAM tĩnh; chưa đo navigator.webdriver, plugins, WebGL, TLS.";
+  } else {
+    $("qcOverallScore").textContent = "--/100";
+    $("qcOverallStatus").textContent = "Chưa chạy kiểm tra trực tiếp trong trình duyệt";
+    $("qcSummaryCounts").textContent = "Bấm \"Chạy chấm điểm tự động\" để đo thông số thật (sẽ tự mở profile nếu đang dừng).";
+  }
+  $("qcChecksBody").innerHTML = `<tr><td colspan="5" class="empty-state" style="padding: 18px !important;">Bấm <strong>⚡ Chạy chấm điểm tự động</strong> để bắt đầu đo.</td></tr>`;
+}
+
+async function openQuickCheckModal(profileId) {
+  const prof = state.profiles.find((p) => p.id === profileId);
+  state.qcTargetId = profileId;
+  $("qcTargetLabel").textContent = prof ? `${prof.name} · ${prof.software?.browser === "firefox" ? "Firefox (Camoufox)" : "Chrome"}` : profileId;
+  $("qcProfileStatus").className = prof?.running ? "status-badge running" : "status-badge stopped";
+  $("qcProfileStatus").textContent = prof?.running
+    ? prof.session?.launch_mode === "native"
+      ? "● Đang chạy (Native 0-CDP)"
+      : "● Đang chạy"
+    : "○ Đã dừng (sẽ tự mở khi test)";
+  $("qcFeedback").textContent = "";
+  $("qcCustomUrl").value = "";
+  resetQuickCheckReportUI(prof);
+  $("quickCheckModal").classList.remove("hidden");
+  await loadDiagnosticSites();
+  renderQuickCheckSites();
+}
+
+function renderQuickCheckReport(report) {
+  state.qcLastReport = report;
+  $("btnCopyQuickCheckReport").disabled = !report;
+  if (!report) return;
+
+  const status = report.overall_status || "warn";
+  const sum = report.summary || {};
+  const isNative = report.launch_mode === "native";
+  $("qcScoreBanner").className = `qc-score-banner ${status}`;
+  $("qcOverallScore").textContent = `${report.overall_score ?? "--"}/100`;
+  $("qcOverallStatus").textContent =
+    status === "pass"
+      ? isNative
+        ? "✓ Đạt kiểm tra Native Stealth (0 CDP · Không gắn Playwright)"
+        : "✓ Đạt toàn bộ kiểm tra cơ bản trong trình duyệt"
+      : status === "fail"
+      ? "⛔ Phát hiện dấu hiệu bị nghi bot / lỗi cấu hình"
+      : "⚠ Có một vài điểm cần kiểm tra thêm";
+  $("qcSummaryCounts").textContent =
+    `${sum.pass || 0} đạt · ${sum.warn || 0} cảnh báo · ${sum.fail || 0} lỗi${isNative ? " · Native 0-CDP" : ""} · đo lúc ${report.checked_at || "-"}`;
+
+  const badgeLabel = (st) => {
+    if (st === "pass") return "ĐẠT";
+    if (st === "fail") return "LỖI";
+    if (st === "warn") return "CẢNH BÁO";
+    return "INFO";
+  };
+
+  const checks = report.checks || [];
+  $("qcChecksBody").innerHTML = checks
+    .map(
+      (c) => `<tr>
+        <td><strong>${escapeHtml(c.label)}</strong></td>
+        <td><span class="qc-pill ${escapeHtml(c.status)}">${badgeLabel(c.status)}</span></td>
+        <td><code>${escapeHtml(c.value)}</code></td>
+        <td>${escapeHtml(c.expected)}</td>
+        <td>${escapeHtml(c.detail)}</td>
+      </tr>`
+    )
+    .join("");
+
+  const tls = report.tls;
+  if (tls) {
+    $("qcTlsBox").classList.remove("hidden");
+    if (tls.ok) {
+      $("qcTlsContent").textContent = [
+        `Nguồn:       ${tls.source || "-"}`,
+        `IP:          ${tls.ip || "-"}`,
+        `TLS Version: ${tls.tls_version || "-"}`,
+        `JA3 Hash:    ${tls.ja3_hash || "-"}`,
+        `JA3N Hash:   ${tls.ja3n_hash || "-"}`,
+        `JA4:         ${tls.ja4 || "-"}`,
+        `Akamai:      ${tls.akamai || "-"}`,
+      ].join("\n");
+    } else {
+      $("qcTlsContent").textContent = `Không lấy được TLS từ ${tls.source || "-"}: ${tls.error || "Unknown error"}`;
+    }
+  } else {
+    $("qcTlsBox").classList.add("hidden");
+    $("qcTlsContent").textContent = "";
+  }
+}
+
+async function runQuickCheck() {
+  if (!state.qcTargetId) return;
+  const btn = $("btnRunQuickCheck");
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Đang đo trong trình duyệt...";
+  $("qcFeedback").textContent = "";
+  try {
+    const res = await apiFetch(`/api/profiles/${encodeURIComponent(state.qcTargetId)}/diagnostics`, {
+      method: "POST",
+      body: JSON.stringify({
+        include_tls: $("qcIncludeTls").checked,
+        auto_launch: true,
+      }),
+    });
+    renderQuickCheckReport(res.report);
+    $("qcProfileStatus").className = "status-badge running";
+    $("qcProfileStatus").textContent =
+      res.report?.launch_mode === "native" ? "● Đang chạy (Native 0-CDP)" : "● Đang chạy";
+    showToast(`Hoàn tất kiểm tra nhanh: ${res.report?.overall_score ?? "-"}/100`, res.report?.overall_status === "fail" ? "err" : "ok");
+    await refreshProfiles();
+  } catch (err) {
+    $("qcFeedback").textContent = err.message;
+    showToast(`Lỗi kiểm tra nhanh: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+}
+
+async function openQuickCheckTestSites({ siteIds = null, extraUrls = null } = {}) {
+  if (!state.qcTargetId) return;
+  let chosenIds = siteIds;
+  let chosenExtras = extraUrls;
+  if (chosenIds === null) {
+    chosenIds = Array.from(document.querySelectorAll("#qcSitesList input.qc-site-chk:checked")).map((c) => c.value);
+    const rawExtra = $("qcCustomUrl").value.trim();
+    chosenExtras = rawExtra
+      ? rawExtra.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)
+      : [];
+  }
+  const btn = $("btnOpenSelectedSites");
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Đang mở các trang...";
+  $("qcFeedback").textContent = "";
+  try {
+    const res = await apiFetch(`/api/profiles/${encodeURIComponent(state.qcTargetId)}/open-test-sites`, {
+      method: "POST",
+      body: JSON.stringify({
+        site_ids: chosenIds || [],
+        extra_urls: chosenExtras || [],
+        auto_launch: true,
+      }),
+    });
+    $("qcProfileStatus").className = "status-badge running";
+    $("qcProfileStatus").textContent =
+      res.session?.launch_mode === "native" ? "● Đang chạy (Native 0-CDP)" : "● Đang chạy";
+    const okCount = (res.opened || []).length;
+    const errCount = (res.errors || []).length;
+    if (errCount > 0) {
+      $("qcFeedback").textContent = `Đã mở ${okCount} trang, lỗi ${errCount} trang: ${(res.errors || []).map((e) => e.url).join(", ")}`;
+      showToast(`Đã mở ${okCount} trang (${errCount} lỗi)`, "info");
+    } else {
+      showToast(`Đã mở ${okCount} trang kiểm tra trong trình duyệt!`, "ok");
+    }
+    await refreshProfiles();
+  } catch (err) {
+    $("qcFeedback").textContent = err.message;
+    showToast(`Lỗi mở trang kiểm tra: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+}
+
+async function copyQuickCheckReport() {
+  const r = state.qcLastReport;
+  if (!r) return;
+  const lines = [
+    `# Báo cáo kiểm tra nhanh AntiProfile (${$("qcTargetLabel").textContent})`,
+    `Điểm: ${r.overall_score}/100 · Trạng thái: ${String(r.overall_status || "").toUpperCase()} · Lúc: ${r.checked_at || "-"}`,
+    "",
+    "| Hạng mục | Kết quả | Giá trị | Kỳ vọng | Ghi chú |",
+    "| :--- | :--- | :--- | :--- | :--- |",
+    ...(r.checks || []).map((c) => `| ${c.label} | ${c.status.toUpperCase()} | ${c.value} | ${c.expected} | ${c.detail} |`),
+  ];
+  if (r.tls && r.tls.ok) {
+    lines.push(
+      "",
+      `TLS (${r.tls.source}): IP=${r.tls.ip || "-"} | TLS=${r.tls.tls_version || "-"} | JA3N=${r.tls.ja3n_hash || "-"} | JA4=${r.tls.ja4 || "-"} | Akamai=${r.tls.akamai || "-"}`
+    );
+  }
+  await copyTextSafe(lines.join("\n"), "Đã copy báo cáo kiểm tra nhanh");
 }
 
 init();

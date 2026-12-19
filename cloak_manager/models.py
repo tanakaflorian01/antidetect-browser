@@ -14,6 +14,12 @@ from typing import Any
 from urllib.parse import quote
 
 from .camou_compat import resolve_chrome_cpp_gpu_seed
+from .hardware_compat import (
+    audit_profile_hardware,
+    list_hardware_presets,
+    os_default_hardware,
+    recommend_hardware_for_profile,
+)
 
 SEED_MIN = 10000
 SEED_MAX = 99999
@@ -507,6 +513,21 @@ def merge_and_validate_profile(
             raise ValueError(f"Timezone không hợp lệ: {tz}")
         conn["timezone"] = tz
 
+    if existing is None and sw["os"] != "windows":
+        os_defaults = os_default_hardware(sw["os"])
+        if "screen_preset" not in hw_in and "screen_width" not in hw_in and "screen_height" not in hw_in:
+            hw["screen_preset"] = os_defaults["screen_preset"]
+            hw["screen_width"] = os_defaults["screen_width"]
+            hw["screen_height"] = os_defaults["screen_height"]
+        if "hardware_concurrency" not in hw_in:
+            hw["hardware_concurrency"] = os_defaults["hardware_concurrency"]
+        if "device_memory" not in hw_in:
+            hw["device_memory"] = os_defaults["device_memory"]
+        if "max_touch_points" not in hw_in:
+            hw["max_touch_points"] = os_defaults["max_touch_points"]
+        if "device_name" not in sw_in:
+            sw["device_name"] = generate_device_name(sw["os"])
+
     return base
 
 
@@ -780,6 +801,7 @@ def build_chromium_launch_kwargs(
     window_scale_override: float | None = None,
     addition_args: list[str] | None = None,
     extension_paths: list[str] | None = None,
+    include_debugging_pipe: bool = True,
 ) -> dict[str, Any]:
     """Translate a profile dict into Playwright kwargs for adryfish/fingerprint-chromium."""
     quick = profile.get("quick", {})
@@ -805,12 +827,19 @@ def build_chromium_launch_kwargs(
             effective_seed = aligned
 
     args: list[str] = [
-        "--no-sandbox",
+        f"--user-data-dir={user_data_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-session-crashed-bubble",
         f"--fingerprint={effective_seed}",
         f"--fingerprint-platform={os_name}",
         f"--fingerprint-brand={sw.get('browser_brand') or 'Chrome'}",
         "--ignore-gpu-blocklist",
     ]
+    if include_debugging_pipe:
+        args.insert(3, "--remote-debugging-pipe")
+    if os.name != "nt":
+        args.insert(0, "--no-sandbox")
     if remote_port:
         args.append(f"--remote-debugging-port={int(remote_port)}")
     if hw.get("hardware_concurrency"):
@@ -934,13 +963,17 @@ def build_chromium_launch_kwargs(
         args.append(f"--user-agent={sw['user_agent']}")
 
     proxy_dict = proxy_override if proxy_override is not None else build_proxy_dict(conn)
+    if proxy_dict is not None and proxy_dict.get("server"):
+        args.append(f"--proxy-server={proxy_dict['server']}")
+        if proxy_dict.get("bypass"):
+            args.append(f"--proxy-bypass-list={proxy_dict['bypass']}")
 
     kwargs: dict[str, Any] = {
         "user_data_dir": user_data_dir,
         "executable_path": executable_path,
         "headless": False,
         "no_viewport": True,
-        "ignore_default_args": ["--enable-automation", "--enable-unsafe-swiftshader"],
+        "ignore_default_args": True,
         "args": args,
     }
     if proxy_dict is not None:

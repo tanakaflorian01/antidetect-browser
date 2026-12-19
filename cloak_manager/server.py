@@ -14,6 +14,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .chromium_mgr import find_installed_chromium
 from .camou_compat import check_camoufox_installed
 from .cookies import format_cookies_netscape
+from .diagnostics import DIAGNOSTIC_TEST_SITES, resolve_test_site_urls
+from .hardware_compat import (
+    audit_profile_hardware,
+    list_hardware_presets,
+    recommend_hardware_for_profile,
+)
 from .local_api import (
     API_SENDER,
     handle_local_api_v1_request,
@@ -187,13 +193,34 @@ def make_handler_class(app_ctx: AppContext) -> type[BaseHTTPRequestHandler]:
             )
             self._send_bytes(HTTPStatus.OK, ctype, target.read_bytes())
 
-        def _enrich_profile(self, p: dict[str, Any], running: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        def _safe_chrome_meta(self) -> tuple[str | None, bool | None]:
+            try:
+                info = find_installed_chromium()
+                return (
+                    str(info.get("version") or "") or None,
+                    bool(info["supports_memory_flag"]) if "supports_memory_flag" in info else None,
+                )
+            except Exception:
+                return (None, None)
+
+        def _enrich_profile(
+            self,
+            p: dict[str, Any],
+            running: dict[str, dict[str, Any]],
+            chrome_meta: tuple[str | None, bool | None] | None = None,
+        ) -> dict[str, Any]:
             pid = p["id"]
+            ch_ver, ch_mem = chrome_meta if chrome_meta is not None else self._safe_chrome_meta()
             p["running"] = pid in running
             p["session"] = running.get(pid)
             p["pending_cookies_count"] = len(app_ctx.store.load_pending_cookies(pid))
             p["has_fingerprint"] = app_ctx.store.fingerprint_path(pid).exists()
             p["profile_dir"] = str(app_ctx.store.profile_dir(pid))
+            p["hardware_audit"] = audit_profile_hardware(
+                p,
+                chrome_version=ch_ver,
+                supports_memory_flag=ch_mem,
+            )
             return p
 
         def do_GET(self) -> None:  # noqa: N802
@@ -257,10 +284,22 @@ def make_handler_class(app_ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     os_name = qs.get("os", ["windows"])[0]
                     self._send_json(HTTPStatus.OK, {"gpus": app_ctx.engine.get_gpus(os_name)})
                     return
+                if path == "/api/hardware/presets":
+                    os_choice = qs.get("os", [None])[0] or None
+                    browser = qs.get("browser", ["chrome"])[0]
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"presets": list_hardware_presets(os_choice=os_choice, browser=browser)},
+                    )
+                    return
+                if path == "/api/diagnostics/sites":
+                    self._send_json(HTTPStatus.OK, {"sites": DIAGNOSTIC_TEST_SITES})
+                    return
                 if path == "/api/profiles":
                     profiles = app_ctx.store.list_profiles()
                     running = app_ctx.sessions.list_running()
-                    enriched = [self._enrich_profile(p, running) for p in profiles]
+                    chrome_meta = self._safe_chrome_meta()
+                    enriched = [self._enrich_profile(p, running, chrome_meta=chrome_meta) for p in profiles]
                     self._send_json(HTTPStatus.OK, {"profiles": enriched})
                     return
 
@@ -451,9 +490,57 @@ def make_handler_class(app_ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     res = check_proxy(body.get("connection", body))
                     self._send_json(HTTPStatus.OK, res)
                     return
+                if path == "/api/hardware/check":
+                    ch_ver, ch_mem = self._safe_chrome_meta()
+                    audit = audit_profile_hardware(
+                        body,
+                        chrome_version=ch_ver,
+                        supports_memory_flag=ch_mem,
+                    )
+                    self._send_json(HTTPStatus.OK, {"audit": audit})
+                    return
+                if path == "/api/hardware/recommend":
+                    ch_ver, ch_mem = self._safe_chrome_meta()
+                    prof_in = body.get("profile") if isinstance(body.get("profile"), dict) else body
+                    preset_id = body.get("preset_id") or None
+                    randomize = bool(body.get("randomize", False))
+                    rec = recommend_hardware_for_profile(
+                        prof_in,
+                        preset_id=preset_id,
+                        randomize=randomize,
+                        chrome_version=ch_ver,
+                    )
+                    merged = {
+                        **prof_in,
+                        "hardware": {
+                            **(prof_in.get("hardware") if isinstance(prof_in.get("hardware"), dict) else {}),
+                            **rec["hardware"],
+                        },
+                        "software": {
+                            **(prof_in.get("software") if isinstance(prof_in.get("software"), dict) else {}),
+                            **rec["software"],
+                        },
+                    }
+                    audit = audit_profile_hardware(
+                        merged,
+                        chrome_version=ch_ver,
+                        supports_memory_flag=ch_mem,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "hardware": rec["hardware"],
+                            "software": rec["software"],
+                            "preset": rec.get("preset"),
+                            "audit": audit,
+                        },
+                    )
+                    return
                 if path == "/api/profiles":
                     created = app_ctx.store.create_profile(body)
-                    self._send_json(HTTPStatus.CREATED, {"profile": created})
+                    ch_ver, ch_mem = self._safe_chrome_meta()
+                    audit = audit_profile_hardware(created, chrome_version=ch_ver, supports_memory_flag=ch_mem)
+                    self._send_json(HTTPStatus.CREATED, {"profile": created, "hardware_audit": audit})
                     return
 
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "profiles":
@@ -537,6 +624,35 @@ def make_handler_class(app_ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                         res = app_ctx.sessions.focus_profile(pid)
                         self._send_json(HTTPStatus.OK, res)
                         return
+                    if action == "diagnostics":
+                        include_tls = bool(body.get("include_tls", True))
+                        auto_launch = bool(body.get("auto_launch", True))
+                        gw_cfg = app_ctx.gateway_store.load()
+                        report = app_ctx.sessions.run_profile_diagnostics(
+                            pid,
+                            include_tls=include_tls,
+                            auto_launch=auto_launch,
+                            default_launch_args=str(gw_cfg.get("default_launch_args") or ""),
+                        )
+                        self._send_json(HTTPStatus.OK, {"report": report})
+                        return
+                    if action == "open-test-sites":
+                        site_ids = body.get("site_ids")
+                        extra_urls = body.get("extra_urls")
+                        items = resolve_test_site_urls(
+                            site_ids if isinstance(site_ids, list) else None,
+                            extra_urls if isinstance(extra_urls, list) else None,
+                        )
+                        auto_launch = bool(body.get("auto_launch", True))
+                        gw_cfg = app_ctx.gateway_store.load()
+                        res = app_ctx.sessions.open_profile_tabs(
+                            pid,
+                            [it["url"] for it in items],
+                            auto_launch=auto_launch,
+                            default_launch_args=str(gw_cfg.get("default_launch_args") or ""),
+                        )
+                        self._send_json(HTTPStatus.OK, {**res, "sites": items})
+                        return
                     if action == "cookies":
                         app_ctx.store.get_profile(pid)
                         res = app_ctx.sessions.import_cookies(pid, body.get("raw", ""))
@@ -564,11 +680,14 @@ def make_handler_class(app_ctx: AppContext) -> type[BaseHTTPRequestHandler]:
                     pid = parts[2]
                     updated = app_ctx.store.update_profile(pid, body)
                     running = app_ctx.sessions.is_running(pid)
+                    ch_ver, ch_mem = self._safe_chrome_meta()
+                    audit = audit_profile_hardware(updated, chrome_version=ch_ver, supports_memory_flag=ch_mem)
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "profile": updated,
                             "needs_restart": running,
+                            "hardware_audit": audit,
                         },
                     )
                     return

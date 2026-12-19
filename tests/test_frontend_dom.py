@@ -31,6 +31,18 @@ class TestFrontendDom(unittest.TestCase):
             "gwMcpConfigPreview",
             "fBrowserBrand",
             "fSearchEngine",
+            "fHwPreset",
+            "btnApplyHwPreset",
+            "btnAutoFitHardware",
+            "fAutoSyncHardware",
+            "hwCompatAlert",
+            "sumCompatBox",
+            "statWarnings",
+            "quickCheckModal",
+            "btnRunQuickCheck",
+            "qcChecksBody",
+            "qcSitesList",
+            "btnOpenSelectedSites",
         ):
             self.assertIn(expected, html_ids)
 

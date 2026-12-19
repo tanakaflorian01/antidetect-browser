@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import ctypes
 import hashlib
 import json
 import logging
+import os
 import queue
 import re
 import shlex
 import socket
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -29,6 +32,13 @@ from .camou_compat import (
 )
 from .chromium_mgr import download_latest_chromium, find_installed_chromium
 from .cookies import parse_cookies_input
+from .diagnostics import (
+    COLLECT_BROWSER_TELEMETRY_JS,
+    TLS_PROBE_URLS,
+    evaluate_diagnostics_report,
+    evaluate_native_chrome_diagnostics,
+    parse_tls_probe_response,
+)
 from .models import (
     build_camoufox_launch_kwargs,
     build_chromium_launch_kwargs,
@@ -98,7 +108,9 @@ class EngineManager:
         }
 
     def get_gpus(self, os_name: str = "windows") -> list[dict[str, str]]:
-        return list_available_gpus(normalize_os_for_engine(os_name))
+        raw = (os_name or "windows").strip().lower()
+        key = raw if raw in ("windows", "macos", "macos_arm", "macos_intel", "linux") else normalize_os_for_engine(raw)
+        return list_available_gpus(key)
 
     def start_binary_download(self, target: str = "chrome") -> dict[str, Any]:
         engine = "firefox" if target == "firefox" else "chrome"
@@ -136,6 +148,18 @@ class _Command:
 
 
 def _get_max_display() -> tuple[int, int] | None:
+    if os.name == "nt":
+        try:
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+                w = int(rect.right - rect.left)
+                h = int(rect.bottom - rect.top)
+                if w > 0 and h > 0:
+                    return (w, h)
+        except Exception:
+            pass
     try:
         from camoufox.display import largest_display
 
@@ -145,6 +169,77 @@ def _get_max_display() -> tuple[int, int] | None:
     except Exception:
         pass
     return None
+
+
+def _find_windows_for_pid(pid: int) -> list[int]:
+    if os.name != "nt" or not pid:
+        return []
+    hwnds: list[int] = []
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            win_pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+            if int(win_pid.value) == int(pid):
+                hwnds.append(int(hwnd))
+            return True
+
+        user32.EnumWindows(enum_proc_t(_cb), 0)
+    except Exception:
+        return []
+    return hwnds
+
+
+def _focus_hwnd(hwnd: int) -> bool:
+    if os.name != "nt" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        user32.ShowWindow(int(hwnd), 9)  # SW_RESTORE
+        user32.SetForegroundWindow(int(hwnd))
+        return True
+    except Exception:
+        return False
+
+
+def _close_hwnds_gracefully(hwnds: list[int]) -> None:
+    if os.name != "nt" or not hwnds:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        for hwnd in hwnds:
+            try:
+                user32.PostMessageW(int(hwnd), 0x0010, 0, 0)  # WM_CLOSE
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _get_hwnd_geometry(
+    hwnd: int,
+) -> tuple[tuple[int, int, int, int] | None, tuple[int, int, int, int] | None]:
+    if os.name != "nt" or not hwnd:
+        return (None, None)
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        wr = wintypes.RECT()
+        cr = wintypes.RECT()
+        ok_w = bool(user32.GetWindowRect(int(hwnd), ctypes.byref(wr)))
+        ok_c = bool(user32.GetClientRect(int(hwnd), ctypes.byref(cr)))
+        win_rect = (int(wr.left), int(wr.top), int(wr.right), int(wr.bottom)) if ok_w else None
+        cli_rect = (int(cr.left), int(cr.top), int(cr.right), int(cr.bottom)) if ok_c else None
+        return (win_rect, cli_rect)
+    except Exception:
+        return (None, None)
 
 
 def _resolve_proxy_geo(proxy_url: str) -> dict[str, Any] | None:
@@ -567,9 +662,93 @@ def _is_chrome_search_engine_configured(user_data_dir: str | Path, keyword: str)
         data = json.loads(prefs_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    provider = data.get("default_search_provider_data", {}).get("mirrored_template_url_data", {})
-    has_guid = bool(data.get("default_search_provider", {}).get("guid"))
-    return bool(has_guid and str(provider.get("keyword") or "").lower() == keyword.lower())
+    if not isinstance(data, dict):
+        return False
+
+    secure_data: dict[str, Any] = {}
+    secure_path = Path(user_data_dir) / "Default" / "Secure Preferences"
+    if secure_path.is_file():
+        try:
+            loaded_secure = json.loads(secure_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_secure, dict):
+                secure_data = loaded_secure
+        except (OSError, json.JSONDecodeError):
+            secure_data = {}
+
+    dsp_data = data.get("default_search_provider_data")
+    dsp_data = dsp_data if isinstance(dsp_data, dict) else {}
+    sec_dsp_data = secure_data.get("default_search_provider_data")
+    sec_dsp_data = sec_dsp_data if isinstance(sec_dsp_data, dict) else {}
+
+    provider: dict[str, Any] = {}
+    for candidate in (
+        dsp_data.get("mirrored_template_url_data"),
+        dsp_data.get("template_url_data"),
+        sec_dsp_data.get("template_url_data"),
+    ):
+        if isinstance(candidate, dict) and candidate:
+            provider = candidate
+            break
+
+    dsp = data.get("default_search_provider")
+    dsp_guid = dsp.get("guid") if isinstance(dsp, dict) else ""
+    has_guid = bool(dsp_guid or provider.get("sync_guid"))
+    kw = str(provider.get("keyword") or "").strip().lower()
+    url = str(provider.get("url") or "").strip().lower()
+    return bool(has_guid and kw == keyword.strip().lower() and url != "http://{searchterms}")
+
+
+_QUERY_SEARCH_ENGINES_JS = """async (kw) => {
+  const {sendWithPromise} = await import('chrome://resources/js/cr.js');
+  const list = await sendWithPromise('getSearchEnginesList');
+  const all = [
+    ...(list.defaults || []),
+    ...(list.actives || []),
+    ...(list.others || []),
+  ];
+  const hit = all.find(x => (x.keyword || '').toLowerCase() === kw.toLowerCase());
+  return {
+    total: all.length,
+    exists: Boolean(hit),
+    isDefault: Boolean(hit && (hit.default || hit.isDefault)),
+  };
+}"""
+
+
+def _wait_ms(page: Any, ms: int) -> None:
+    if hasattr(page, "wait_for_timeout"):
+        page.wait_for_timeout(ms)
+    else:
+        time.sleep(ms / 1000.0)
+
+
+def _fill_search_engine_field(dialog: Any, field_id: str, fallback_index: int, value: str) -> None:
+    try:
+        dialog.locator(f"cr-input#{field_id} input, #{field_id} input").first.fill(value, timeout=3000)
+    except Exception:
+        dialog.locator("input").nth(fallback_index).fill(value, timeout=3000)
+
+
+def _has_visible_entry(entries: Any) -> bool:
+    try:
+        if entries.count() <= 0:
+            return False
+        first = entries.first
+        if hasattr(first, "is_visible"):
+            return bool(first.is_visible())
+        return True
+    except Exception:
+        return False
+
+
+def _query_search_engine_status(page: Any, keyword: str) -> dict[str, Any] | None:
+    try:
+        res = page.evaluate(_QUERY_SEARCH_ENGINES_JS, keyword)
+        if isinstance(res, dict):
+            return res
+    except Exception:
+        return None
+    return None
 
 
 def _ensure_chrome_search_engine(
@@ -584,44 +763,162 @@ def _ensure_chrome_search_engine(
         return False
     if _is_chrome_search_engine_configured(user_data_dir, spec["keyword"]):
         return False
-    if not (hasattr(primary_page, "get_by_role") and hasattr(primary_page, "locator")):
+    if not (
+        hasattr(primary_page, "goto")
+        and hasattr(primary_page, "evaluate")
+        and hasattr(primary_page, "locator")
+    ):
         return False
 
     try:
-        primary_page.goto("chrome://settings/searchEngines", wait_until="domcontentloaded", timeout=8000)
-        primary_page.wait_for_timeout(350)
-        status = primary_page.evaluate(
-            """async (kw) => {
-              const {sendWithPromise} = await import('chrome://resources/js/cr.js');
-              const list = await sendWithPromise('getSearchEnginesList');
-              const all = [...(list.defaults || []), ...(list.others || [])];
-              const hit = all.find(x => (x.keyword || '').toLowerCase() === kw.toLowerCase());
-              return { exists: Boolean(hit), isDefault: Boolean(hit && hit.default) };
-            }""",
-            spec["keyword"],
-        )
+        primary_page.goto("chrome://settings/searchEngines", wait_until="domcontentloaded", timeout=15000)
+        status: dict[str, Any] | None = None
+        for _ in range(15):
+            cur = _query_search_engine_status(primary_page, spec["keyword"])
+            if cur is not None and int(cur.get("total") or 0) > 0:
+                status = cur
+                break
+            _wait_ms(primary_page, 300)
+        if status is None:
+            logger.warning("Timed out waiting for Chrome search engines list while setting '%s'", key)
+            return False
         if status.get("isDefault"):
+            _wait_ms(primary_page, 350)
             return True
-        if not status.get("exists"):
-            primary_page.get_by_role("button", name="Add").click(timeout=3000)
-            inputs = primary_page.locator("settings-search-engine-edit-dialog input")
-            inputs.nth(0).fill(spec["name"])
-            inputs.nth(1).fill(spec["keyword"])
-            inputs.nth(2).fill(spec["url"])
-            primary_page.locator(
-                "settings-search-engine-edit-dialog cr-button#actionButton, "
-                "settings-search-engine-edit-dialog button#actionButton"
-            ).first.click(timeout=2500)
-            primary_page.wait_for_timeout(250)
 
-        entry = primary_page.locator("settings-search-engine-entry").filter(has_text=spec["keyword"]).first
-        entry.locator("cr-icon-button#moreActions, button#moreActions, cr-icon-button").last.click(timeout=2500)
-        primary_page.get_by_role("menuitem", name="Make default").click(timeout=2500)
-        primary_page.wait_for_timeout(250)
-        return True
+        if not status.get("exists"):
+            try:
+                primary_page.locator("cr-button#addSearchEngine, button#addSearchEngine").first.click(timeout=6000)
+            except Exception:
+                if not hasattr(primary_page, "get_by_role"):
+                    raise
+                primary_page.get_by_role("button", name="Add").first.click(timeout=4000)
+
+            dialog = primary_page.locator("settings-search-engine-edit-dialog, search-engine-edit-dialog").first
+            _fill_search_engine_field(dialog, "searchEngine", 0, spec["name"])
+            _fill_search_engine_field(dialog, "keyword", 1, spec["keyword"])
+            _fill_search_engine_field(dialog, "queryUrl", 2, spec["url"])
+
+            action_btn = dialog.locator("cr-button#actionButton, button#actionButton").first
+            if hasattr(action_btn, "is_enabled"):
+                for _ in range(15):
+                    try:
+                        if action_btn.is_enabled():
+                            break
+                    except Exception:
+                        pass
+                    _wait_ms(primary_page, 200)
+            action_btn.click(timeout=4000)
+
+            for _ in range(12):
+                cur = _query_search_engine_status(primary_page, spec["keyword"])
+                if cur is not None and cur.get("exists"):
+                    status = cur
+                    break
+                _wait_ms(primary_page, 250)
+            if status.get("isDefault"):
+                _wait_ms(primary_page, 350)
+                return True
+
+        entries = primary_page.locator("settings-search-engine-entry, search-engine-entry").filter(
+            has_text=spec["keyword"]
+        )
+        if not _has_visible_entry(entries):
+            expand_btns = primary_page.locator(
+                "cr-expand-button#expandList:not([expanded]), "
+                "settings-search-engines-list cr-expand-button:not([expanded])"
+            )
+            for _ in range(4):
+                try:
+                    if expand_btns.count() <= 0:
+                        break
+                    expand_btns.first.click(timeout=2000)
+                    _wait_ms(primary_page, 250)
+                    if _has_visible_entry(entries):
+                        break
+                except Exception:
+                    break
+
+        try:
+            if entries.count() == 0:
+                entries = primary_page.locator("settings-search-engine-entry, search-engine-entry").filter(
+                    has_text=spec["name"]
+                )
+        except Exception:
+            pass
+
+        entry = entries.first
+        entry.locator("cr-icon-button#moreActions, button#moreActions, cr-icon-button").last.click(timeout=5000)
+
+        try:
+            primary_page.locator(
+                "button#makeDefault:visible, [role='menuitem']#makeDefault:visible"
+            ).first.click(timeout=4000)
+        except Exception:
+            try:
+                primary_page.locator("button#makeDefault, [role='menuitem']#makeDefault").first.click(timeout=3000)
+            except Exception:
+                if not hasattr(primary_page, "get_by_role"):
+                    raise
+                primary_page.get_by_role("menuitem", name="Make default").first.click(timeout=3000)
+
+        for _ in range(12):
+            cur = _query_search_engine_status(primary_page, spec["keyword"])
+            if cur is not None and cur.get("isDefault"):
+                _wait_ms(primary_page, 400)
+                return True
+            _wait_ms(primary_page, 250)
+
+        logger.warning("Chrome search engine '%s' was not confirmed as default", key)
+        return False
     except Exception as exc:
         logger.warning("Could not apply Chrome search engine '%s': %s", key, exc)
         return False
+
+
+def _build_native_prereq_args(user_data_dir: str, *, headless_mode: bool) -> list[str]:
+    args: list[str] = [
+        f"--user-data-dir={user_data_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-session-crashed-bubble",
+        "--remote-debugging-pipe",
+        "--lang=en-US",
+        "--window-size=1280,900",
+    ]
+    if os.name != "nt":
+        args.insert(0, "--no-sandbox")
+    args.append("--headless=new" if headless_mode else "--window-position=-32000,-32000")
+    return args
+
+
+def _sanitize_offscreen_window_placement(user_data_dir: str | Path) -> None:
+    prefs_path = Path(user_data_dir) / "Default" / "Preferences"
+    if not prefs_path.is_file():
+        return
+    try:
+        data = json.loads(prefs_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(data, dict):
+        return
+    browser_cfg = data.get("browser")
+    if not isinstance(browser_cfg, dict):
+        return
+    wp = browser_cfg.get("window_placement")
+    if not isinstance(wp, dict):
+        return
+    try:
+        left = int(wp.get("left", 0))
+        top = int(wp.get("top", 0))
+    except (TypeError, ValueError):
+        return
+    if left < -1000 or top < -1000:
+        del browser_cfg["window_placement"]
+        try:
+            prefs_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Could not sanitize offscreen window_placement in %s: %s", prefs_path, exc)
 
 
 def _pick_free_port(preferred_start: int = 9222) -> int:
@@ -700,6 +997,9 @@ class ProfileSession:
         self._ready_event = threading.Event()
         self._stop_event = threading.Event()
         self._launch_error: str | None = None
+        self._allow_internal_tabs: bool = False
+        self.launch_mode: str = "playwright"
+        self._launched_args: list[str] = []
 
         self.started_at: str = utc_now_iso()
         self.current_url: str = profile.get("start_url") or ""
@@ -755,6 +1055,7 @@ class ProfileSession:
             "exec_time_ms": self.exec_time_ms,
             "process_id": self.process_id,
             "window_handle": self.window_handle,
+            "launch_mode": self.launch_mode,
         }
 
     def _prepare_camoufox_fingerprint(self, max_display: tuple[int, int] | None) -> dict[str, Any]:
@@ -793,15 +1094,336 @@ class ProfileSession:
                 )
         return saved_fp
 
-    def _run(self) -> None:
-        from playwright.sync_api import sync_playwright
+    def _should_use_native_chrome(self) -> bool:
+        sw = self.profile.get("software", {})
+        hw = self.profile.get("hardware", {})
+        conn = self.profile.get("connection", {})
+        quick = self.profile.get("quick", {})
+        browser_type = (sw.get("browser") or "chrome").lower()
+        tab_mode = quick.get("tab_mode", "single_initial")
+        if browser_type != "chrome":
+            return False
+        if tab_mode == "single_locked":
+            return False
+        if bool(hw.get("allow_js_gpu_fallback", False)):
+            return False
+        if bool(conn.get("proxy_enabled")) and bool(str(conn.get("static_bypass_extensions") or "").strip()):
+            return False
+        return True
 
-        t0 = time.perf_counter()
-        pw = None
-        context = None
+    def _prepare_native_chrome_prereqs(
+        self,
+        exe_path: str,
+        bdir: str,
+        launch_args: list[str],
+        env: dict[str, str] | None,
+        search_choice: str,
+    ) -> None:
+        del launch_args  # Minimal clean args are constructed per pass
+        pending = self.store.load_pending_cookies(self.profile_id)
+        spec = _SEARCH_ENGINE_SPECS.get(search_choice) if search_choice != "default" else None
+        needs_search = bool(spec and not _is_chrome_search_engine_configured(bdir, spec["keyword"]))
+        if not pending and not needs_search:
+            return
+
+        cookies_pending = list(pending) if pending else []
+
+        def _run_pass(*, headless_mode: bool) -> bool:
+            nonlocal cookies_pending
+            pw = None
+            ctx = None
+            search_ok = False
+            try:
+                from playwright.sync_api import sync_playwright
+
+                pw = sync_playwright().start()
+                kw: dict[str, Any] = {
+                    "user_data_dir": bdir,
+                    "executable_path": exe_path,
+                    "headless": headless_mode,
+                    "no_viewport": True,
+                    "ignore_default_args": True,
+                    "args": _build_native_prereq_args(bdir, headless_mode=headless_mode),
+                }
+                if env is not None:
+                    kw["env"] = env
+                ctx = pw.chromium.launch_persistent_context(**kw)
+                pages = list(ctx.pages)
+                pg = pages[0] if pages else ctx.new_page()
+                if cookies_pending:
+                    try:
+                        ctx.add_cookies(cookies_pending)
+                        self.store.clear_pending_cookies(self.profile_id)
+                        cookies_pending = []
+                    except Exception as exc:
+                        logger.warning("Pre-setup pending cookies failed for %s: %s", self.profile_id, exc)
+                if needs_search:
+                    search_ok = _ensure_chrome_search_engine(pg, bdir, search_choice)
+            except Exception as exc:
+                mode_label = "headless" if headless_mode else "offscreen"
+                logger.warning(
+                    "Native Chrome %s pre-setup warning for %s: %s",
+                    mode_label,
+                    self.profile_id,
+                    exc,
+                )
+            finally:
+                if ctx is not None:
+                    try:
+                        ctx.close()
+                    except Exception:
+                        pass
+                if pw is not None:
+                    try:
+                        pw.stop()
+                    except Exception:
+                        pass
+                if not headless_mode:
+                    _sanitize_offscreen_window_placement(bdir)
+                time.sleep(0.25)
+            return search_ok
+
+        _run_pass(headless_mode=True)
+        still_needs_search = bool(spec and not _is_chrome_search_engine_configured(bdir, spec["keyword"]))
+        if still_needs_search:
+            logger.warning(
+                "Headless pre-setup did not persist Chrome search engine '%s' for %s; retrying offscreen",
+                search_choice,
+                self.profile_id,
+            )
+            _run_pass(headless_mode=False)
+
+    def _terminate_native_proc(self, proc: subprocess.Popen[Any]) -> None:
+        if proc.poll() is not None:
+            return
+        hwnds = _find_windows_for_pid(int(proc.pid))
+        if hwnds:
+            _close_hwnds_gracefully(hwnds)
+            try:
+                proc.wait(timeout=4.0)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+            return
+        except Exception:
+            pass
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5.0,
+                )
+                return
+            except Exception:
+                pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+    def _run_native_chrome(
+        self,
+        t0: float,
+        resolved_geo: dict[str, Any] | None,
+    ) -> None:
+        sw = self.profile.get("software", {})
+        conn = self.profile.get("connection", {})
+        bdir = str(self.store.browser_data_dir(self.profile_id))
+        Path(bdir).mkdir(parents=True, exist_ok=True)
+        proc: subprocess.Popen[Any] | None = None
         socks_relay: LocalSocks5HttpRelay | None = None
-        closed_by_browser = threading.Event()
 
+        try:
+            ch_info = find_installed_chromium()
+            if not ch_info.get("installed") or not ch_info.get("path"):
+                raise RuntimeError(
+                    "Chưa tải trình duyệt Chrome (Fingerprint-Chromium). Vui lòng bấm Kiểm tra / Tải Engine."
+                )
+            exe_path = str(ch_info["path"])
+            self.driver_path = exe_path
+            ch_ver = ch_info.get("version") or ""
+            ch_has_mem = bool(ch_info.get("supports_memory_flag"))
+            max_display = _get_max_display()
+
+            proxy_override: dict[str, str] | None = None
+            ptype = (conn.get("proxy_type") or "http").lower()
+            if (
+                conn.get("proxy_enabled")
+                and ptype in ("socks5", "http", "https")
+                and conn.get("proxy_username")
+            ):
+                socks_relay = LocalSocks5HttpRelay(
+                    upstream_host=conn["proxy_host"],
+                    upstream_port=int(conn["proxy_port"]),
+                    username=conn.get("proxy_username", ""),
+                    password=conn.get("proxy_password", ""),
+                    upstream_type=ptype,
+                )
+                socks_relay.start()
+                proxy_override = {"server": socks_relay.local_http_url}
+                if conn.get("proxy_bypass"):
+                    proxy_override["bypass"] = conn["proxy_bypass"]
+
+            launch_kwargs = build_chromium_launch_kwargs(
+                self.profile,
+                bdir,
+                executable_path=exe_path,
+                resolved_geo=resolved_geo,
+                proxy_override=proxy_override,
+                remote_port=self.remote_port,
+                max_display=max_display,
+                chrome_version=ch_ver,
+                supports_memory_flag=ch_has_mem,
+                window_size_override=self.window_size_override,
+                window_pos_override=self.window_pos_override,
+                window_scale_override=self.window_scale_override,
+                addition_args=self.addition_args,
+                extension_paths=self.extension_paths,
+                include_debugging_pipe=False,
+            )
+            native_args = list(launch_kwargs.get("args") or [])
+            env_dict = launch_kwargs.get("env")
+
+            search_choice = str(sw.get("search_engine") or "google").strip().lower()
+            self._prepare_native_chrome_prereqs(exe_path, bdir, native_args, env_dict, search_choice)
+
+            start_url = (self.profile.get("start_url") or "").strip()
+            if start_url and start_url.lower() not in ("chrome://newtab", "local", "local:newtab", "about:blank"):
+                native_args.append(start_url)
+                self.current_url = start_url
+            else:
+                self.current_url = "chrome://newtab"
+
+            popen_kw: dict[str, Any] = {"close_fds": True}
+            if env_dict is not None:
+                popen_kw["env"] = env_dict
+            proc = subprocess.Popen([exe_path, *native_args], **popen_kw)
+
+            self.launch_mode = "native"
+            self._launched_args = list(native_args)
+            self.process_id = int(proc.pid)
+
+            for _ in range(15):
+                if proc.poll() is not None:
+                    break
+                hwnds = _find_windows_for_pid(self.process_id)
+                if hwnds:
+                    self.window_handle = hwnds[0]
+                    break
+                time.sleep(0.1)
+
+            if self.remote_port:
+                self.websocket_debugging_url = _fetch_devtools_ws_url(self.remote_port)
+
+            self.exec_time_ms = int((time.perf_counter() - t0) * 1000)
+            self.status = "running"
+            self.store.touch_last_opened(self.profile_id)
+            self._ready_event.set()
+
+            while not self._stop_event.is_set() and proc.poll() is None:
+                try:
+                    cmd = self._cmd_queue.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                self._handle_native_command(cmd, proc, exe_path, bdir, env_dict)
+
+        except Exception as exc:
+            self._launch_error = str(exc)
+            self.status = "error"
+            self._ready_event.set()
+        finally:
+            self.status = "stopping"
+            if proc is not None and self._stop_event.is_set():
+                self._terminate_native_proc(proc)
+            if socks_relay is not None:
+                socks_relay.stop()
+            self.status = "stopped"
+            self._stop_event.set()
+            if not self._ready_event.is_set():
+                self._ready_event.set()
+            self._on_exit(self.profile_id, self)
+
+    def _handle_native_command(
+        self,
+        cmd: _Command,
+        proc: subprocess.Popen[Any],
+        exe_path: str,
+        bdir: str,
+        env_dict: dict[str, str] | None,
+    ) -> None:
+        try:
+            if cmd.action == "stop":
+                self._stop_event.set()
+                self._terminate_native_proc(proc)
+                cmd.future.set_result(True)
+            elif cmd.action == "focus":
+                hwnds = _find_windows_for_pid(self.process_id)
+                if hwnds:
+                    self.window_handle = hwnds[0]
+                    _focus_hwnd(hwnds[0])
+                elif self.window_handle:
+                    _focus_hwnd(self.window_handle)
+                cmd.future.set_result(True)
+            elif cmd.action == "navigate":
+                url = str(cmd.payload or "").strip()
+                if url and not url.startswith(("http://", "https://", "about:", "data:", "file:")) and "://" not in url:
+                    url = f"https://{url}"
+                popen_kw: dict[str, Any] = {"close_fds": True}
+                if env_dict is not None:
+                    popen_kw["env"] = env_dict
+                subprocess.Popen([exe_path, f"--user-data-dir={bdir}", url], **popen_kw)
+                self.current_url = url
+                hwnds = _find_windows_for_pid(self.process_id)
+                if hwnds:
+                    self.window_handle = hwnds[0]
+                    _focus_hwnd(hwnds[0])
+                cmd.future.set_result(url)
+            elif cmd.action == "open_tabs":
+                urls = [str(u).strip() for u in ((cmd.payload or {}).get("urls") or []) if str(u).strip()]
+                if urls:
+                    popen_kw = {"close_fds": True}
+                    if env_dict is not None:
+                        popen_kw["env"] = env_dict
+                    subprocess.Popen([exe_path, f"--user-data-dir={bdir}", *urls], **popen_kw)
+                    self.current_url = urls[0]
+                    hwnds = _find_windows_for_pid(self.process_id)
+                    if hwnds:
+                        self.window_handle = hwnds[0]
+                        _focus_hwnd(hwnds[0])
+                cmd.future.set_result({"opened": urls, "errors": []})
+            elif cmd.action == "run_diagnostics":
+                hwnds = _find_windows_for_pid(self.process_id)
+                if hwnds:
+                    self.window_handle = hwnds[0]
+                win_rect, cli_rect = _get_hwnd_geometry(self.window_handle) if self.window_handle else (None, None)
+                cmd.future.set_result(
+                    {
+                        "native": True,
+                        "launch_args": list(self._launched_args),
+                        "process_id": self.process_id,
+                        "window_rect": win_rect,
+                        "client_rect": cli_rect,
+                    }
+                )
+            elif cmd.action == "export_cookies":
+                cmd.future.set_result([])
+            elif cmd.action == "import_cookies":
+                cookies = list(cmd.payload or [])
+                self.store.save_pending_cookies(self.profile_id, cookies)
+                cmd.future.set_result(len(cookies))
+            else:
+                cmd.future.set_exception(ValueError(f"Unknown command: {cmd.action}"))
+        except Exception as exc:
+            if not cmd.future.done():
+                cmd.future.set_exception(exc)
+
+    def _run(self) -> None:
+        t0 = time.perf_counter()
         sw = self.profile.get("software", {})
         conn = self.profile.get("connection", {})
         quick = self.profile.get("quick", {})
@@ -809,20 +1431,31 @@ class ProfileSession:
         tab_mode = quick.get("tab_mode", "single_initial")
         bdir = str(self.store.browser_data_dir(self.profile_id))
 
-        try:
-            proxy_url = build_proxy_url(conn)
-            needs_geo = bool(
-                proxy_url
-                and not self.skip_proxy_check
-                and (
-                    conn.get("timezone_from_ip", True)
-                    or sw.get("auto_locale_from_ip", True)
-                    or conn.get("geo_from_ip", True)
-                    or conn.get("webrtc_mode", "base_on_ip") == "base_on_ip"
-                )
+        proxy_url = build_proxy_url(conn)
+        needs_geo = bool(
+            proxy_url
+            and not self.skip_proxy_check
+            and (
+                conn.get("timezone_from_ip", True)
+                or sw.get("auto_locale_from_ip", True)
+                or conn.get("geo_from_ip", True)
+                or conn.get("webrtc_mode", "base_on_ip") == "base_on_ip"
             )
-            resolved_geo = _resolve_proxy_geo(proxy_url) if needs_geo and proxy_url else None
+        )
+        resolved_geo = _resolve_proxy_geo(proxy_url) if needs_geo and proxy_url else None
 
+        if self._should_use_native_chrome():
+            self._run_native_chrome(t0, resolved_geo)
+            return
+
+        from playwright.sync_api import sync_playwright
+
+        pw = None
+        context = None
+        socks_relay: LocalSocks5HttpRelay | None = None
+        closed_by_browser = threading.Event()
+
+        try:
             pw = sync_playwright().start()
 
             hw = self.profile.get("hardware", {})
@@ -961,7 +1594,7 @@ class ProfileSession:
 
             if tab_mode == "single_locked":
                 def _on_new_page(new_pg: Any) -> None:
-                    if new_pg is not primary_page:
+                    if new_pg is not primary_page and not self._allow_internal_tabs:
                         try:
                             new_pg.close()
                         except Exception:
@@ -1086,6 +1719,81 @@ class ProfileSession:
                 target = primary_page if not primary_page.is_closed() else context.pages[0]
                 target.bring_to_front()
                 cmd.future.set_result(True)
+            elif cmd.action == "run_diagnostics":
+                include_tls = bool((cmd.payload or {}).get("include_tls", True))
+                self._allow_internal_tabs = True
+                diag_page = None
+                try:
+                    diag_page = context.new_page()
+                    diag_page.goto("about:blank", wait_until="domcontentloaded", timeout=10000)
+                    telemetry = diag_page.evaluate(COLLECT_BROWSER_TELEMETRY_JS)
+                    if not isinstance(telemetry, dict):
+                        telemetry = {}
+                    tls_info: dict[str, Any] | None = None
+                    if include_tls:
+                        last_err: dict[str, Any] | None = None
+                        for probe_url in TLS_PROBE_URLS:
+                            try:
+                                diag_page.goto(probe_url, wait_until="domcontentloaded", timeout=10000)
+                                body_text = diag_page.evaluate("() => document.body ? document.body.innerText : ''")
+                                parsed_tls = parse_tls_probe_response(str(body_text or ""), probe_url)
+                                if parsed_tls.get("ok"):
+                                    tls_info = parsed_tls
+                                    break
+                                last_err = parsed_tls
+                            except Exception as tls_exc:
+                                last_err = {"ok": False, "source": probe_url, "error": str(tls_exc)}
+                        if tls_info is None:
+                            tls_info = last_err or {"ok": False, "source": TLS_PROBE_URLS[0], "error": "Không đọc được TLS"}
+                    cmd.future.set_result({"telemetry": telemetry, "tls": tls_info})
+                finally:
+                    if diag_page is not None:
+                        try:
+                            diag_page.close()
+                        except Exception:
+                            pass
+                    self._allow_internal_tabs = False
+            elif cmd.action == "open_tabs":
+                urls = [str(u).strip() for u in ((cmd.payload or {}).get("urls") or []) if str(u).strip()]
+                self._allow_internal_tabs = True
+                opened: list[str] = []
+                errors: list[dict[str, str]] = []
+                first_page = None
+                try:
+                    reuse_primary = False
+                    try:
+                        cur_u = (primary_page.url or "").strip().lower()
+                        reuse_primary = (
+                            not primary_page.is_closed()
+                            and cur_u in ("", "about:blank", "chrome://newtab", "chrome://newtab/", "chrome://new-tab-page/")
+                        )
+                    except Exception:
+                        reuse_primary = False
+
+                    for idx, url in enumerate(urls):
+                        try:
+                            pg = primary_page if (idx == 0 and reuse_primary) else context.new_page()
+                            pg.goto(url, wait_until="commit", timeout=20000)
+                            opened.append(url)
+                            if first_page is None:
+                                first_page = pg
+                        except Exception as nav_exc:
+                            errors.append({"url": url, "error": str(nav_exc)})
+
+                    if first_page is not None:
+                        try:
+                            first_page.bring_to_front()
+                        except Exception:
+                            pass
+                    try:
+                        self.tab_count = len(context.pages)
+                        if first_page is not None and not first_page.is_closed():
+                            self.current_url = first_page.url
+                    except Exception:
+                        pass
+                    cmd.future.set_result({"opened": opened, "errors": errors})
+                finally:
+                    self._allow_internal_tabs = False
             else:
                 cmd.future.set_exception(ValueError(f"Unknown command: {cmd.action}"))
         except Exception as exc:
@@ -1232,11 +1940,91 @@ class BrowserSessionManager:
         session.send_command("focus", timeout=5.0)
         return {"ok": True}
 
+    def run_profile_diagnostics(
+        self,
+        profile_id: str,
+        *,
+        include_tls: bool = True,
+        auto_launch: bool = True,
+        default_launch_args: str = "",
+    ) -> dict[str, Any]:
+        profile = self.store.get_profile(profile_id)
+        with self._lock:
+            session = self._sessions.get(profile_id)
+        if session is None:
+            if not auto_launch:
+                raise RuntimeError("Profile chưa được mở")
+            self.launch_profile(
+                profile_id,
+                replace_active=False,
+                default_launch_args=default_launch_args,
+            )
+            with self._lock:
+                session = self._sessions.get(profile_id)
+        if session is None:
+            raise RuntimeError("Không thể khởi tạo phiên trình duyệt để kiểm tra")
+
+        raw = session.send_command(
+            "run_diagnostics",
+            payload={"include_tls": bool(include_tls)},
+            timeout=45.0,
+        )
+        ch_info = find_installed_chromium()
+        ch_ver = str(ch_info.get("version") or "") or None
+        ch_mem = bool(ch_info["supports_memory_flag"]) if "supports_memory_flag" in ch_info else None
+        if raw.get("native"):
+            report = evaluate_native_chrome_diagnostics(
+                profile,
+                list(raw.get("launch_args") or []),
+                process_id=int(raw.get("process_id") or 0),
+                window_rect=raw.get("window_rect"),
+                client_rect=raw.get("client_rect"),
+                chrome_version=ch_ver,
+                supports_memory_flag=ch_mem,
+            )
+        else:
+            report = evaluate_diagnostics_report(
+                profile,
+                raw.get("telemetry") or {},
+                tls_info=raw.get("tls"),
+                chrome_version=ch_ver,
+                supports_memory_flag=ch_mem,
+            )
+        report["session"] = session.info()
+        return report
+
+    def open_profile_tabs(
+        self,
+        profile_id: str,
+        urls: list[str],
+        *,
+        auto_launch: bool = True,
+        default_launch_args: str = "",
+    ) -> dict[str, Any]:
+        self.store.get_profile(profile_id)
+        with self._lock:
+            session = self._sessions.get(profile_id)
+        if session is None:
+            if not auto_launch:
+                raise RuntimeError("Profile chưa được mở")
+            self.launch_profile(
+                profile_id,
+                replace_active=False,
+                default_launch_args=default_launch_args,
+            )
+            with self._lock:
+                session = self._sessions.get(profile_id)
+        if session is None:
+            raise RuntimeError("Không thể khởi tạo phiên trình duyệt để mở trang kiểm tra")
+
+        res = session.send_command("open_tabs", payload={"urls": list(urls)}, timeout=60.0)
+        return {**res, "session": session.info()}
+
     def import_cookies(self, profile_id: str, raw_text: str) -> dict[str, Any]:
         cookies = parse_cookies_input(raw_text)
         with self._lock:
             session = self._sessions.get(profile_id)
-        if session is not None:
+        if session is not None and getattr(session, "launch_mode", "playwright") != "native":
             count = session.send_command("import_cookies", payload=cookies, timeout=15.0)
             return {"mode": "live", "count": count}
         self.store.save_pending_cookies(profile_id, cookies)
@@ -1245,7 +2033,7 @@ class BrowserSessionManager:
     def export_cookies(self, profile_id: str) -> dict[str, Any]:
         with self._lock:
             session = self._sessions.get(profile_id)
-        if session is not None:
+        if session is not None and getattr(session, "launch_mode", "playwright") != "native":
             cookies = session.send_command("export_cookies", timeout=15.0)
             return {"source": "live", "cookies": cookies}
         pending = self.store.load_pending_cookies(profile_id)
@@ -1254,6 +2042,12 @@ class BrowserSessionManager:
         snapshot = self.store.load_cookies_snapshot(profile_id)
         if snapshot:
             return {"source": "snapshot", "cookies": snapshot}
+        if session is not None and getattr(session, "launch_mode", "playwright") == "native":
+            return {
+                "source": "native_running",
+                "cookies": [],
+                "message": "Profile đang chạy chế độ Native Stealth Mode (0 CDP — không gắn Playwright), nên không đọc cookie trực tiếp lúc đang mở.",
+            }
         return {
             "source": "stopped",
             "cookies": [],

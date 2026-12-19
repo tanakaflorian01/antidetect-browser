@@ -95,6 +95,7 @@
     <section class="stats-row">
       <div class="stat-chip">Tổng tài khoản: <strong id="statTotal">0</strong></div>
       <div class="stat-chip stat-green">Đang chạy: <strong id="statRunning">0</strong></div>
+      <div class="stat-chip stat-warn hidden" id="statWarningsWrap">Cảnh báo cấu hình: <strong id="statWarnings">0</strong></div>
       <div class="stat-chip">Engine kép: <strong>Chrome 148 + Firefox 158 (Không Key)</strong></div>
     </section>
 
@@ -140,8 +141,8 @@
           <nav class="tab-bar" role="tablist">
             <button class="tab-btn active" data-tab="quick" type="button">Thao tác nhanh</button>
             <button class="tab-btn" data-tab="connection" type="button">Kết nối</button>
-            <button class="tab-btn" data-tab="hardware" type="button">Hardware</button>
-            <button class="tab-btn" data-tab="software" type="button">Software</button>
+            <button class="tab-btn" data-tab="hardware" type="button">Hardware <span class="tab-warn-badge hidden" id="tabHardwareWarn"></span></button>
+            <button class="tab-btn" data-tab="software" type="button">Software <span class="tab-warn-badge hidden" id="tabSoftwareWarn"></span></button>
             <button class="tab-btn" data-tab="cookies" type="button">Cookies</button>
           </nav>
 
@@ -188,7 +189,7 @@
                   <button type="button" class="seg-btn" data-value="single_locked">Khóa cứng chỉ 1 Tab</button>
                   <button type="button" class="seg-btn" data-value="normal">Bình thường</button>
                 </div>
-                <p class="hint">"1 Tab khởi đầu" mở đúng 1 tab sạch khi chạy và cho phép popup đăng nhập OAuth; "Khóa cứng chỉ 1 Tab" tự động đóng mọi tab mới phát sinh.</p>
+                <p class="hint"><strong>"1 Tab khởi đầu"</strong> và <strong>"Bình thường"</strong> chạy Chrome ở chế độ <strong>Native Stealth (0 CDP — tránh cảnh báo DevTools/Playwright giống GPM)</strong>. "Khóa cứng chỉ 1 Tab" gắn Playwright để tự đóng mọi tab phát sinh.</p>
               </div>
 
               <div class="toggle-grid">
@@ -386,6 +387,34 @@
 
             <!-- TAB 3: HARDWARE (matching screenshots 1, 2, 4) -->
             <div class="tab-pane" data-pane="hardware">
+              <div class="hw-card hw-preset-card">
+                <div class="hw-card-head">
+                  <strong>Cấu hình mẫu chuẩn &amp; Tự động đồng bộ</strong>
+                  <button class="btn btn-outline btn-sm" id="btnAutoFitHardware" type="button">✨ Tự động điều chỉnh cho khớp</button>
+                </div>
+                <div class="hw-preset-row">
+                  <select id="fHwPreset">
+                    <option value="">Chọn cấu hình mẫu chuẩn theo OS...</option>
+                  </select>
+                  <button class="btn btn-soft btn-sm" id="btnApplyHwPreset" type="button">Áp dụng mẫu</button>
+                </div>
+                <label class="check-row" style="margin-top: 10px;">
+                  <input type="checkbox" id="fAutoSyncHardware" checked />
+                  <span>Tự động điều chỉnh CPU, RAM và màn hình phù hợp khi đổi OS / GPU</span>
+                </label>
+              </div>
+
+              <div id="hwCompatAlert" class="compat-alert ok">
+                <div class="compat-head">
+                  <div>
+                    <strong id="hwCompatTitle">✓ Cấu hình phần cứng &amp; RAM đồng bộ</strong>
+                    <span class="compat-score" id="hwCompatScore">100/100</span>
+                  </div>
+                  <button class="btn btn-outline btn-sm hidden" id="btnAutoFitFromAlert" type="button">✨ Tự động sửa ngay</button>
+                </div>
+                <ul id="hwCompatList" class="compat-list hidden"></ul>
+              </div>
+
               <div class="grid-2">
                 <div class="field">
                   <label for="fScreenPreset">Độ phân giải màn hình</label>
@@ -523,16 +552,19 @@
                     <option value="4">4</option>
                     <option value="6">6</option>
                     <option value="8">8</option>
+                    <option value="10">10</option>
                     <option value="12">12</option>
+                    <option value="14">14</option>
                     <option value="16">16</option>
+                    <option value="20">20</option>
                     <option value="24">24</option>
                     <option value="32">32</option>
-                    <option value="48">48</option>
-                    <option value="64">64</option>
-                    <option value="96">96</option>
-                    <option value="128">128</option>
-                    <option value="156">156</option>
-                    <option value="256">256</option>
+                    <option value="48">48 (Hiếm trên PC cá nhân)</option>
+                    <option value="64">64 (Hiếm trên PC cá nhân)</option>
+                    <option value="96">96 (>64 cảnh báo cao)</option>
+                    <option value="128">128 (>64 cảnh báo cao)</option>
+                    <option value="156">156 (>64 cảnh báo cao)</option>
+                    <option value="256">256 (>64 cảnh báo cao)</option>
                     <option value="custom">Tùy chỉnh số core...</option>
                   </select>
                   <input id="fCpuCustom" class="hidden" type="number" min="1" max="256" style="margin-top: 6px;" placeholder="Nhập số CPU (1 - 256)" />
@@ -541,16 +573,16 @@
                   <label for="fDeviceMemory">Memory devices (GB)</label>
                   <select id="fDeviceMemory">
                     <option value="">Tự động</option>
-                    <option value="2">2 GB</option>
-                    <option value="4">4 GB</option>
-                    <option value="8">8 GB</option>
-                    <option value="16">16 GB</option>
-                    <option value="32">32 GB</option>
-                    <option value="64">64 GB</option>
-                    <option value="128">128 GB</option>
-                    <option value="156">156 GB</option>
-                    <option value="256">256 GB</option>
-                    <option value="512">512 GB</option>
+                    <option value="2">2 GB (Cấu hình thấp)</option>
+                    <option value="4">4 GB (Chuẩn Chrome)</option>
+                    <option value="8">8 GB (Chuẩn Chrome · Khuyên dùng)</option>
+                    <option value="16">16 GB (⚠ Vượt chuẩn Chrome 8 GB)</option>
+                    <option value="32">32 GB (⚠ Vượt chuẩn Chrome 8 GB)</option>
+                    <option value="64">64 GB (⚠ Vượt chuẩn Chrome 8 GB)</option>
+                    <option value="128">128 GB (⛔ Nguy cơ bị phát hiện cao)</option>
+                    <option value="156">156 GB (⛔ Nguy cơ bị phát hiện cao)</option>
+                    <option value="256">256 GB (⛔ Nguy cơ bị phát hiện cao)</option>
+                    <option value="512">512 GB (⛔ Nguy cơ bị phát hiện cao)</option>
                     <option value="custom">Tùy chỉnh (GB)...</option>
                   </select>
                   <input id="fMemoryCustom" class="hidden" type="number" min="1" max="512" style="margin-top: 6px;" placeholder="Nhập số GB RAM (1 - 512)" />
@@ -565,6 +597,7 @@
                   </select>
                 </div>
               </div>
+              <p class="hint" id="hwCpuRamHint" style="margin: -4px 0 14px;">Chrome thật giới hạn <code>navigator.deviceMemory</code> tối đa <strong>8 GB</strong> (kể cả máy 16–64 GB RAM). Hãy chọn CPU/RAM khớp với OS và GPU.</p>
 
               <div class="toggle-grid">
                 <div class="toggle-row">
@@ -749,6 +782,15 @@
               <div class="sum-row"><span>Hardware</span><strong id="sumHardware">6 cores · 8 GB</strong></div>
               <div class="sum-row"><span>Device / Seed</span><strong id="sumDevice">-</strong></div>
             </div>
+            <div class="sum-compat-box ok" id="sumCompatBox">
+              <div class="sum-compat-head">
+                <strong id="sumCompatBadge">✓ Cấu hình hợp lệ</strong>
+                <span class="compat-score" id="sumCompatScore">100/100</span>
+              </div>
+              <div class="sum-compat-tier" id="sumCompatTier">Nhóm: Windows PC / Laptop</div>
+              <ul class="sum-compat-list hidden" id="sumCompatList"></ul>
+              <button class="btn btn-outline btn-sm hidden" id="btnAutoFitSidebar" type="button" style="width: 100%; margin-top: 8px;">✨ Tự động điều chỉnh cho khớp</button>
+            </div>
             <div class="summary-tip">
               Theo mặc định hệ thống đã tự tạo cấu hình chuẩn. Bạn có thể bấm <strong>🎲 Tạo mới ngẫu nhiên</strong> hoặc tùy chỉnh từng tab rồi bấm <strong>Lưu &amp; Mở trình duyệt</strong>.
             </div>
@@ -913,6 +955,7 @@
     <button type="button" class="ctx-item" data-menu-action="shortcut"><span>↗️</span><span>Tạo shortcut ra Desktop</span></button>
     <button type="button" class="ctx-item" data-menu-action="remote-port"><span>&gt;_</span><span>Chạy với remote port</span></button>
     <button type="button" class="ctx-item" data-menu-action="http-request"><span>🌐</span><span>Gửi HTTP Request (Cookie/Proxy)</span></button>
+    <button type="button" class="ctx-item" data-menu-action="quick-check"><span>🛡️</span><span>Kiểm tra nhanh (Anti-Bot &amp; Chấm điểm)</span></button>
     <button type="button" class="ctx-item" data-menu-action="copy-id"><span>📋</span><span>Copy ID</span></button>
     <div class="ctx-sep"></div>
     <button type="button" class="ctx-item ctx-danger" data-menu-action="delete"><span>🗑️</span><span>Xóa profile</span></button>
@@ -1105,6 +1148,94 @@
           <button class="btn btn-soft" id="btnCancelReqModal" type="button">Đóng</button>
           <button class="btn btn-primary" id="btnSendProfileRequest" type="button">Gửi Request</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Anti-Bot & Fingerprint Diagnostic Modal -->
+  <div class="modal-backdrop hidden" id="quickCheckModal" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2>🛡️ Kiểm tra nhanh Anti-Bot &amp; Chấm điểm tự động</h2>
+          <p class="modal-sub" id="qcTargetLabel">-</p>
+        </div>
+        <button class="icon-btn" id="btnCloseQuickCheckModal" type="button" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="qc-toolbar">
+          <div class="qc-toolbar-left">
+            <span class="status-badge stopped" id="qcProfileStatus">○ Đã dừng</span>
+            <label class="check-row">
+              <input type="checkbox" id="qcIncludeTls" checked />
+              <span>Kiểm tra TLS Fingerprint (JA3N / JA4 / Akamai)</span>
+            </label>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-primary btn-sm" id="btnRunQuickCheck" type="button">⚡ Chạy chấm điểm tự động</button>
+            <button class="btn btn-outline btn-sm" id="btnCopyQuickCheckReport" type="button" disabled>📋 Copy báo cáo</button>
+          </div>
+        </div>
+
+        <div class="qc-score-banner idle" id="qcScoreBanner">
+          <div class="qc-score-num" id="qcOverallScore">--/100</div>
+          <div class="qc-score-info">
+            <strong id="qcOverallStatus">Chưa chạy kiểm tra trực tiếp trong trình duyệt</strong>
+            <div class="qc-summary-counts" id="qcSummaryCounts">Bấm "Chạy chấm điểm tự động" để đo thông số thật (sẽ tự mở profile nếu đang dừng).</div>
+          </div>
+        </div>
+
+        <div class="qc-checks-wrap" id="qcChecksWrap">
+          <table class="qc-table">
+            <thead>
+              <tr>
+                <th>Hạng mục</th>
+                <th>Kết quả</th>
+                <th>Giá trị thực tế</th>
+                <th>Kỳ vọng</th>
+                <th>Chi tiết</th>
+              </tr>
+            </thead>
+            <tbody id="qcChecksBody">
+              <tr>
+                <td colspan="5" class="empty-state" style="padding: 18px !important;">Chưa có dữ liệu đo trực tiếp.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="qc-tls-box hidden" id="qcTlsBox">
+          <strong>Chi tiết TLS / HTTP2 Fingerprint</strong>
+          <pre id="qcTlsContent"></pre>
+        </div>
+
+        <hr class="sep" />
+
+        <div class="qc-sites-head">
+          <div>
+            <strong>Mở loạt trang kiểm tra Anti-Bot &amp; Fingerprint</strong>
+            <p class="hint" style="margin: 2px 0 0;">Không mở F12 trước khi các trang đo CDP tải xong. Với reCAPTCHA v3 và Cloudflare Turnstile, hãy tự thao tác thủ công trên cửa sổ trình duyệt.</p>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-soft btn-sm" id="btnSelectCoreTestSites" type="button">Chọn bộ cơ bản</button>
+            <button class="btn btn-soft btn-sm" id="btnSelectAllTestSites" type="button">Chọn tất cả</button>
+          </div>
+        </div>
+
+        <div class="qc-sites-list" id="qcSitesList"></div>
+
+        <div class="field" style="margin-top: 10px;">
+          <label for="qcCustomUrl">URL kiểm tra bổ sung (tùy chọn, cách nhau dấu phẩy hoặc xuống dòng)</label>
+          <input id="qcCustomUrl" type="text" placeholder="Ví dụ: https://iphey.com hoặc https://pixelscan.net" />
+        </div>
+
+        <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
+          <button class="btn btn-primary" id="btnOpenSelectedSites" type="button">🚀 Mở các trang đã chọn trong trình duyệt</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span id="qcFeedback" class="feedback-msg"></span>
+        <button class="btn btn-soft" id="btnDoneQuickCheckModal" type="button">Đóng</button>
       </div>
     </div>
   </div>

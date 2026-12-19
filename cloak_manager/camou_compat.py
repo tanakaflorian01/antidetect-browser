@@ -90,6 +90,11 @@ _EXTRA_GPUS: dict[str, list[tuple[str, str]]] = {
     ],
 }
 
+_EXTRA_MACOS_INTEL_GPUS: list[tuple[str, str]] = [
+    ("Google Inc. (Intel)", "ANGLE (Intel, ANGLE Metal Renderer: Intel(R) Iris(TM) Plus Graphics, Unspecified Version)"),
+    ("Google Inc. (AMD)", "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5500M, Unspecified Version)"),
+]
+
 
 def resolve_chrome_cpp_gpu_seed(
     os_name: str,
@@ -185,10 +190,38 @@ def is_native_camoufox_gpu(os_name: str, vendor: str, renderer: str) -> bool:
         return False
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=8)
 def list_available_gpus(os_name: str = "windows") -> list[dict[str, Any]]:
     """Return unified GPU list tagging native C++ Chrome 148 and native C++ Camoufox support."""
-    os_norm = os_name.lower()
+    raw_os = (os_name or "windows").strip().lower()
+    if raw_os in ("macos_arm", "macos_intel"):
+        base_macos = list_available_gpus("macos")
+        if raw_os == "macos_arm":
+            return [
+                dict(g)
+                for g in base_macos
+                if "apple" in g["vendor"].lower() or "apple m" in g["renderer"].lower()
+            ]
+        filtered = [
+            dict(g)
+            for g in base_macos
+            if "apple" not in g["vendor"].lower() and "apple m" not in g["renderer"].lower()
+        ]
+        seen_pairs = {(g["vendor"], g["renderer"]) for g in filtered}
+        for v, r in _EXTRA_MACOS_INTEL_GPUS:
+            if (v, r) not in seen_pairs:
+                seen_pairs.add((v, r))
+                filtered.append(
+                    {
+                        "vendor": v,
+                        "renderer": r,
+                        "chrome_cpp_native": False,
+                        "camoufox_native": False,
+                    }
+                )
+        return filtered
+
+    os_norm = raw_os
     if os_norm.startswith("mac"):
         os_norm = "macos"
     elif os_norm not in ("windows", "macos", "linux"):
